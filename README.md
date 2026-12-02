@@ -1,0 +1,77 @@
+# astro-claude-comments
+
+An [Astro](https://astro.build/) dev toolbar app. Comment on a page of your running dev site, with or without selected text, and a [Claude Code](https://code.claude.com/docs/en/overview) session edits the source while you watch the page reload.
+
+![The Comment to Claude panel with a quoted passage and a draft comment](docs/panel.png)
+
+## How it works
+
+1. Open **Comment to Claude** in the dev toolbar. Text you selected on the page becomes the quote and stays highlighted. With nothing selected, the comment is about the whole page.
+2. While the panel is open, selecting other text replaces the quote. The × button drops it.
+3. Press ⌘↩ (Ctrl+Enter) or **Send**. The comment goes to Claude Code over the [Agent Client Protocol](https://agentclientprotocol.com/) (ACP), with:
+   - the page path and title
+   - the quoted text, the paragraph around it and the heading above it
+   - the template that rendered the quote, from the `data-astro-source-file` attribute that `astro dev` adds
+   - for a comment without a quote, the section in view
+4. Claude edits the source and the dev server reloads the page. The panel reopens with Claude's reply and the files it edited. A question gets an answer and no edit.
+
+One Claude session starts with the first comment and lasts as long as the dev server. Comments run one at a time, in the order you send them, and you can cancel a queued or running one. A draft survives a reload.
+
+`astro build` is unchanged. The integration adds the app only in `astro dev`.
+
+## Requirements
+
+- Astro 7 and Node.js 22 or later.
+- Claude Code 2.1.328 or later, installed and signed in. The integration runs `claude` from your `PATH`. Set `CLAUDE_CODE_EXECUTABLE` to use another binary.
+
+Tested with Astro 7.4.13 and Claude Code 2.1.334 on macOS.
+
+## Install
+
+Install the package from GitHub:
+
+```bash
+bun add -d github:bonkey/astro-claude-comments
+```
+
+```bash
+npm install -D github:bonkey/astro-claude-comments
+```
+
+Add the integration to `astro.config.mjs`:
+
+```js
+import { defineConfig } from 'astro/config';
+import claudeComments from 'astro-claude-comments';
+
+export default defineConfig({
+  integrations: [
+    claudeComments({
+      instructions: 'Posts are in src/content/posts/. Keep British spelling.',
+    }),
+  ],
+});
+```
+
+Run `astro dev` and click the speech bubble in the dev toolbar.
+
+## Options
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `instructions` | none | Text added to the end of Claude's system prompt. Say where your pages, posts and templates live, and give any rules for edits. |
+
+## Before you use it
+
+- **It runs your own Claude Code.** The session uses your account and loads your settings: `CLAUDE.md`, hooks, MCP servers, plugins and permission rules. If your setup starts every session with its own routine, tell this session to skip it in `instructions`.
+- **Edits need no approval.** The session runs in Claude Code's `acceptEdits` mode, so Claude edits files in the project without asking. Other tools follow your permission rules. When Claude asks for permission, the panel shows the request and its options.
+- **Anyone who can open the dev site can send comments.** Comments reach the dev server over its WebSocket. Don't run `astro dev --host` on a network you don't trust.
+- **Two sessions can edit one file.** If Claude Code also works on the project in a terminal, the two sessions' edits can collide.
+
+## How it is built
+
+[`src/index.js`](src/index.js) registers the toolbar app with [Astro's dev toolbar API](https://docs.astro.build/en/reference/dev-toolbar-app-reference/). [`src/app.ts`](src/app.ts) is the panel in the browser. [`src/agent.js`](src/agent.js) starts [claude-agent-acp](https://github.com/agentclientprotocol/claude-agent-acp), the ACP adapter for Claude Code, and keeps the session and the comment queue on the dev server.
+
+## License
+
+[MIT](LICENSE)

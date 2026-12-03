@@ -220,8 +220,8 @@ export class CommentAgent {
       this.stderrTail = this.stderrTail.slice(-20);
     });
     child.on('exit', code => {
-      if (this.child !== child) return;
       if (code) this.logger.warn(`Claude exited with code ${code}:\n${this.stderrTail.slice(-5).join('\n')}`);
+      if (this.child !== child) return;
       this.resetSession();
     });
 
@@ -234,19 +234,26 @@ export class CommentAgent {
       /** @type {ReadableStream<Uint8Array>} */ (/** @type {unknown} */ (Readable.toWeb(child.stdout))),
     ));
     this.conn = conn;
-    await conn.agent.request('initialize', { protocolVersion: acp.PROTOCOL_VERSION, clientCapabilities: {} });
-    const session = await conn.agent.request('session/new', {
-      cwd: this.root,
-      mcpServers: [],
-      _meta: { systemPrompt: { append: this.systemPrompt } },
-    });
-    // In auto mode a classifier reviews tool calls in place of a prompt and blocks the risky ones.
-    // A permission request that still reaches the client shows in the panel.
-    await conn.agent.request('session/set_mode', { sessionId: session.sessionId, modeId: 'auto' });
-    this.sessionId = session.sessionId;
-    this.sessionStatus = 'ready';
-    this.logger.info('Claude session ready for page comments');
-    return session.sessionId;
+    try {
+      await conn.agent.request('initialize', { protocolVersion: acp.PROTOCOL_VERSION, clientCapabilities: {} });
+      const session = await conn.agent.request('session/new', {
+        cwd: this.root,
+        mcpServers: [],
+        _meta: { systemPrompt: { append: this.systemPrompt } },
+      });
+      // In auto mode a classifier reviews tool calls in place of a prompt and blocks the risky ones.
+      // A permission request that still reaches the client shows in the panel.
+      await conn.agent.request('session/set_mode', { sessionId: session.sessionId, modeId: 'auto' });
+      this.sessionId = session.sessionId;
+      this.sessionStatus = 'ready';
+      this.logger.info('Claude session ready for page comments');
+      return session.sessionId;
+    } catch (error) {
+      // A session that fails to start is stopped, so the next comment starts a new one.
+      if (this.child === child) this.resetSession();
+      child.kill();
+      throw error;
+    }
   }
 
   resetSession() {

@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, test } from 'node:test';
 import { CommentAgent } from '../src/agent.js';
 
 /** An agent whose session is a stub that records each `session/prompt` and answers it at once. */
@@ -176,4 +179,153 @@ test('a file that changes while no comment runs is not recorded', async () => {
   await settle(agent);
   agent.fileChanged('/site/src/pages/index.astro');
   assert.deepEqual(agent.comments[0].files, []);
+});
+
+/**
+ * An ACP adapter that answers every request at once. `FAKE_ACP_FAIL` names a request it answers with an error,
+ * `FAKE_ACP_EXIT` one at which it exits with code 1. It lives outside `test/`, where `node --test` would run it.
+ */
+const FAKE_ADAPTER = `
+import { createInterface } from 'node:readline';
+const results = {
+  initialize: { protocolVersion: 1, agentCapabilities: {}, authMethods: [] },
+  'session/new': { sessionId: 'fake-session' },
+  'session/prompt': { stopReason: 'end_turn' },
+};
+const send = message => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\\n');
+createInterface({ input: process.stdin }).on('line', line => {
+  const { id, method } = JSON.parse(line);
+  if (id === undefined) return;
+  console.error('got ' + method);
+  if (method === process.env.FAKE_ACP_EXIT) process.exit(1);
+  if (method === process.env.FAKE_ACP_FAIL) send({ id, error: { code: -32603, message: method + ' failed' } });
+  else send({ id, result: results[method] ?? {} });
+});
+`;
+const fakeDir = mkdtempSync(join(tmpdir(), 'astro-claude-comments-'));
+const fakeAdapter = join(fakeDir, 'adapter.mjs');
+writeFileSync(fakeAdapter, FAKE_ADAPTER);
+after(() => rmSync(fakeDir, { recursive: true, force: true }));
+
+/**
+ * An agent that starts the fake adapter, with `env` set while the test runs.
+ * Returns the states sent to the panel, the logged warnings and every adapter process the agent started.
+ * @param {import('node:test').TestContext} t
+ * @param {Record<string, string>} env
+ */
+function adapterAgent(t, env = {}) {
+  /** @type {import('../src/agent.js').PanelState[]} */
+  const states = [];
+  /** @type {string[]} */
+  const warnings = [];
+  /** @type {import('node:child_process').ChildProcess[]} */
+  const children = [];
+  const agent = new CommentAgent({
+    root: fakeDir,
+    adapter: fakeAdapter,
+    logger: /** @type {any} */ ({ info() {}, warn: (/** @type {string} */ m) => warnings.push(m) }),
+    onChange: state => states.push(JSON.parse(JSON.stringify(state))),
+  });
+  let child = agent.child;
+  Object.defineProperty(agent, 'child', {
+    get: () => child,
+    set: value => {
+      if (value) children.push(value);
+      child = value;
+    },
+  });
+  const saved = Object.fromEntries(['FAKE_ACP_FAIL', 'FAKE_ACP_EXIT'].map(k => [k, process.env[k]]));
+  setEnv(env);
+  t.after(() => {
+    agent.dispose();
+    for (const c of children) c.kill();
+    setEnv(saved);
+  });
+  return { agent, states, warnings, children };
+}
+
+/** @param {Record<string, string | undefined>} env */
+function setEnv(env) {
+  for (const key of ['FAKE_ACP_FAIL', 'FAKE_ACP_EXIT']) {
+    if (env[key] === undefined) delete process.env[key];
+    else process.env[key] = env[key];
+  }
+}
+
+/**
+ * Whether the process has exited, or exits within two seconds.
+ * @param {import('node:child_process').ChildProcess} child
+ */
+function exits(child) {
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true);
+  return new Promise(resolve => {
+    const timer = setTimeout(() => resolve(false), 2000);
+    child.once('exit', () => {
+      clearTimeout(timer);
+      resolve(true);
+    });
+  });
+}
+
+test('the first comment starts one session, and later comments use it', async t => {
+  const { agent, states, children } = adapterAgent(t);
+  agent.add({ comment: 'First.', page, quote: null });
+  await settle(agent);
+  agent.add({ comment: 'Second.', page, quote: null });
+  await settle(agent);
+  assert.deepEqual(agent.comments.map(c => c.status), ['done', 'done']);
+  assert.equal(states.at(-1)?.session, 'ready');
+  assert.equal(children.length, 1);
+});
+
+for (const method of ['initialize', 'session/new', 'session/set_mode']) {
+  test(`a start that fails at ${method} fails the comment, stops the adapter and turns the session off`, async t => {
+    const { agent, states, children } = adapterAgent(t, { FAKE_ACP_FAIL: method });
+    agent.add({ comment: 'Fix it.', page, quote: null });
+    await settle(agent);
+    assert.equal(agent.comments[0].status, 'failed');
+    assert.equal(agent.comments[0].reply, `${method} failed`);
+    assert.equal(states.at(-1)?.comments[0].status, 'failed');
+    assert.equal(states.at(-1)?.session, 'off');
+    assert.equal(agent.child, null);
+    assert.ok(await exits(children[0]), 'the adapter is still running');
+  });
+}
+
+test('a comment queued during a failed start gets a clean start of its own', async t => {
+  const { agent, states, children } = adapterAgent(t, { FAKE_ACP_FAIL: 'session/new' });
+  agent.add({ comment: 'First.', page, quote: null });
+  agent.add({ comment: 'Second.', page, quote: null });
+  assert.equal(agent.comments[1].status, 'queued');
+  await settle(agent);
+  assert.deepEqual(agent.comments.map(c => [c.status, c.reply]), [['failed', 'session/new failed'], ['failed', 'session/new failed']]);
+  assert.equal(states.at(-1)?.session, 'off');
+  assert.equal(children.length, 2);
+  for (const child of children) assert.ok(await exits(child), 'an adapter is still running');
+});
+
+test('after a failed start, the next comment starts a new session', async t => {
+  const { agent, states, children } = adapterAgent(t, { FAKE_ACP_FAIL: 'session/new' });
+  agent.add({ comment: 'First.', page, quote: null });
+  await settle(agent);
+  delete process.env.FAKE_ACP_FAIL;
+  agent.add({ comment: 'Second.', page, quote: null });
+  await settle(agent);
+  assert.deepEqual(agent.comments.map(c => c.status), ['failed', 'done']);
+  assert.equal(states.at(-1)?.session, 'ready');
+  assert.equal(children.length, 2);
+  assert.ok(await exits(children[0]), 'the failed adapter is still running');
+  assert.equal(children[1].exitCode, null);
+});
+
+test('an adapter that exits during the start fails the comment, logs its exit and turns the session off', async t => {
+  const { agent, states, warnings, children } = adapterAgent(t, { FAKE_ACP_EXIT: 'initialize' });
+  agent.add({ comment: 'Fix it.', page, quote: null });
+  await settle(agent);
+  assert.equal(agent.comments[0].status, 'failed');
+  // The reply is the error of whichever the agent sees first: the closed connection or the exit.
+  assert.ok(agent.comments[0].reply);
+  assert.ok(await exits(children[0]));
+  assert.equal(states.at(-1)?.session, 'off');
+  assert.match(warnings.join('\n'), /^Claude exited with code 1:/);
 });

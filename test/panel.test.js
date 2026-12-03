@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { DOCK_EDGE, SEEN_AFTER, clampPosition, dockSide, needsReviewer, opensPanel, readOnClose, toolbarPlacement } from '../src/panel.js';
+import { DOCK_EDGE, SEEN_AFTER, clampPosition, dockSide, needsReviewer, opensPanel, readOnClose, sentIds, toolbarPlacement } from '../src/panel.js';
 
 /** @param {number} id @param {string} status @param {string[]} [files] */
 const comment = (id, status, files = []) => ({ id, status, files });
@@ -8,22 +8,65 @@ const comment = (id, status, files = []) => ({ id, status, files });
 /** @param {number} id */
 const permission = id => ({ id });
 
-test('a new permission request opens the panel; the same request again does not', () => {
+/** @param {number} id @param {string} text @param {string} [path] */
+const listed = (id, text, path = '/') => ({ id, comment: text, path });
+
+test('a new permission request for a comment this tab sent opens the panel; the same request again does not', () => {
   const read = new Set();
+  const mine = new Set([1]);
   const comments = [comment(1, 'working')];
-  assert.equal(opensPanel({ permission: null }, { comments, permission: permission(1) }, read), true);
-  assert.equal(opensPanel({ permission: permission(1) }, { comments, permission: permission(1) }, read), false);
-  assert.equal(opensPanel({ permission: permission(1) }, { comments, permission: permission(2) }, read), true);
-  assert.equal(opensPanel({ permission: permission(1) }, { comments, permission: null }, read), false);
+  assert.equal(opensPanel({ permission: null }, { comments, permission: permission(1) }, read, mine), true);
+  assert.equal(opensPanel({ permission: permission(1) }, { comments, permission: permission(1) }, read, mine), false);
+  assert.equal(opensPanel({ permission: permission(1) }, { comments, permission: permission(2) }, read, mine), true);
+  assert.equal(opensPanel({ permission: permission(1) }, { comments, permission: null }, read, mine), false);
 });
 
-test('an unread comment that needs the reviewer opens the panel', () => {
+test('a permission request opens only the tab that sent the running comment, also after a reload', () => {
+  const read = new Set();
+  const comments = [comment(1, 'done', ['src/pages/index.astro']), comment(2, 'working')];
+  // After a reload the tab has no permission request from before.
+  const reloaded = { permission: null };
+  assert.equal(opensPanel(reloaded, { comments, permission: permission(1) }, read, new Set([2])), true);
+  assert.equal(opensPanel(reloaded, { comments, permission: permission(1) }, read, new Set([1])), false);
+  assert.equal(opensPanel(reloaded, { comments, permission: permission(1) }, read, new Set()), false);
+  // A request with no running comment opens no tab.
+  assert.equal(opensPanel(reloaded, { comments: [comment(1, 'done')], permission: permission(1) }, new Set([1]), new Set([1])), false);
+});
+
+test('an unread comment this tab sent that needs the reviewer opens the panel', () => {
   const read = new Set([1]);
+  const mine = new Set([1, 2, 3]);
   const before = { permission: null };
-  assert.equal(opensPanel(before, { comments: [comment(1, 'done'), comment(2, 'failed')], permission: null }, read), true);
-  assert.equal(opensPanel(before, { comments: [comment(1, 'done'), comment(2, 'done', ['src/pages/index.astro'])], permission: null }, read), false);
-  assert.equal(opensPanel(before, { comments: [comment(1, 'failed'), comment(2, 'working'), comment(3, 'queued')], permission: null }, read), false);
-  assert.equal(opensPanel(before, { comments: [], permission: null }, read), false);
+  assert.equal(opensPanel(before, { comments: [comment(1, 'done'), comment(2, 'failed')], permission: null }, read, mine), true);
+  assert.equal(opensPanel(before, { comments: [comment(1, 'done'), comment(2, 'done', ['src/pages/index.astro'])], permission: null }, read, mine), false);
+  assert.equal(opensPanel(before, { comments: [comment(1, 'failed'), comment(2, 'working'), comment(3, 'queued')], permission: null }, read, mine), false);
+  assert.equal(opensPanel(before, { comments: [], permission: null }, read, mine), false);
+});
+
+test('a comment that another tab sent does not open the panel', () => {
+  const before = { permission: null };
+  const next = { comments: [comment(1, 'failed'), comment(2, 'done')], permission: null };
+  assert.equal(opensPanel(before, next, new Set(), new Set()), false);
+  assert.equal(opensPanel(before, next, new Set(), new Set([2])), true);
+  // Another tab read the reply, so the tab that sent it does not open for it.
+  assert.equal(opensPanel(before, next, new Set([2]), new Set([2])), false);
+});
+
+test('a sent comment is the first comment after the ones the tab knew with the same text and page', () => {
+  const comments = [listed(1, 'Fix the typo'), listed(2, 'Fix the typo'), listed(3, 'Fix the typo', '/about/'), listed(4, 'Shorter')];
+  assert.deepEqual([...sentIds([{ comment: 'Fix the typo', path: '/', after: 0 }], comments)], [1]);
+  // A comment with the same text from before the tab sent its own is not the tab's.
+  assert.deepEqual([...sentIds([{ comment: 'Fix the typo', path: '/', after: 1 }], comments)], [2]);
+  assert.deepEqual([...sentIds([{ comment: 'Fix the typo', path: '/about/', after: 1 }], comments)], [3]);
+  assert.deepEqual([...sentIds([{ comment: 'Longer', path: '/', after: 0 }], comments)], []);
+});
+
+test('the same text sent twice from one tab names two comments', () => {
+  const comments = [listed(1, 'Again'), listed(2, 'Other tab'), listed(3, 'Again')];
+  const sent = [{ comment: 'Again', path: '/', after: 0 }, { comment: 'Again', path: '/', after: 0 }];
+  assert.deepEqual([...sentIds(sent, comments)], [1, 3]);
+  // A sent comment that the server does not list yet names none.
+  assert.deepEqual([...sentIds(sent, comments.slice(0, 2))], [1]);
 });
 
 test('a failure, an answer and a question back need the reviewer; an edit, a cancel and running work do not', () => {

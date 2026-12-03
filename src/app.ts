@@ -1,6 +1,6 @@
 import { defineToolbarApp } from 'astro/toolbar';
 import { domToCanvas } from 'modern-screenshot';
-import { clampPosition, dockSide, isFinished, opensPanel, readOnClose, toolbarPlacement } from './panel.js';
+import { clampPosition, dockSide, isFinished, opensPanel, readOnClose, sentIds, toolbarPlacement } from './panel.js';
 
 type Quote = { text: string; context: string; heading: string; source: string };
 type Screenshot = { data: string; mimeType: string; label: string };
@@ -20,6 +20,8 @@ type PanelState = {
   comments: CommentState[];
   permission: { id: number; title: string; options: { optionId: string; name: string; kind: string }[] } | null;
 };
+/** A comment that this tab sent, with the highest comment id the tab knew when it sent it. */
+type Sent = { comment: string; path: string; after: number };
 type Draft = { comment: string; quote: Quote | null };
 /** Docked to a side of the window, at a position the reviewer dragged it to, or, when null, at the toolbar's placement. */
 type Layout = { dock: 'left' | 'right' } | { left: number; top: number } | null;
@@ -31,6 +33,7 @@ const SHOW_FINISHED_KEY = 'claude-comments:show-finished';
 const SCREENSHOT_KEY = 'claude-comments:screenshot';
 const LAYOUT_KEY = 'claude-comments:layout';
 const DETAILS_KEY = 'claude-comments:details';
+const SENT_KEY = 'claude-comments:sent';
 const draftKey = () => `claude-comments:draft:${location.pathname}`;
 /** Whole-page screenshots stop after this many viewport-height slices. */
 const MAX_SLICES = 4;
@@ -157,6 +160,15 @@ function readIds(): Set<number> {
   }
 }
 
+/** The comments that this browser tab sent. They survive a reload of the tab and stay out of other tabs. */
+function readSent(): Sent[] {
+  try {
+    return JSON.parse(sessionStorage.getItem(SENT_KEY) ?? '[]');
+  } catch {
+    return [];
+  }
+}
+
 function readLayout(): Layout {
   try {
     const value = JSON.parse(localStorage.getItem(LAYOUT_KEY) ?? 'null');
@@ -230,6 +242,7 @@ export default defineToolbarApp({
     let state: PanelState = { session: 'off', comments: [], permission: null };
     const seen = new Map<number, CommentState['status']>();
     let read = readIds();
+    const sent = readSent();
     let showFinished = sessionStorage.getItem(SHOW_FINISHED_KEY) === '1';
     let details = localStorage.getItem(DETAILS_KEY) === '1';
     let layout = readLayout();
@@ -429,6 +442,8 @@ export default defineToolbarApp({
           sendButton.textContent = 'Send';
         }
       }
+      sent.push({ comment, path: location.pathname, after: state.comments.at(-1)?.id ?? 0 });
+      sessionStorage.setItem(SENT_KEY, JSON.stringify(sent));
       server.send('claude-comments:add', {
         comment,
         quote: sentQuote,
@@ -531,12 +546,15 @@ export default defineToolbarApp({
       if (!open && next.permission && !state.permission) app.toggleNotification({ state: true, level: 'warning' });
       const previous = state;
       // A restarted dev server numbers its comments from 1 again, so a read id must still name a finished comment.
+      // The ids are saved only when one goes, so this tab never writes its copy over ids that another tab has just added.
+      const readCount = read.size;
       for (const id of read) if (!next.comments.some(c => c.id === id && isFinished(c))) read.delete(id);
-      localStorage.setItem(READ_KEY, JSON.stringify([...read]));
+      if (read.size < readCount) localStorage.setItem(READ_KEY, JSON.stringify([...read]));
       state = next;
       renderState();
-      // The panel opens, keeping the draft, when Claude waits for a permission answer or a comment ends with no edit for the page to show.
-      if (!open && opensPanel(previous, next, read)) {
+      // The panel opens, keeping the draft, in the tab that sent the comment: when Claude waits for a permission answer
+      // or the comment ends with no edit for the page to show.
+      if (!open && opensPanel(previous, next, read, sentIds(sent, next.comments))) {
         restoring = true;
         app.toggleState({ state: true });
       }

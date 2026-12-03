@@ -21,14 +21,34 @@ export const isFinished = c => c.status !== 'queued' && c.status !== 'working';
 export const needsReviewer = (c, read) => !read.has(c.id) && (c.status === 'failed' || (c.status === 'done' && c.files.length === 0));
 
 /**
- * Whether a state from the server opens the closed panel: Claude asks a new permission question, or a comment needs the reviewer.
+ * Whether a state from the server opens the closed panel in this tab: Claude asks a new permission question for a comment
+ * that this tab sent, or a comment that this tab sent needs the reviewer. Only one comment runs at a time, so a permission
+ * question belongs to the comment that is working.
  * @param {{ permission: { id: number } | null }} previous the state before `next`
  * @param {{ comments: Comment[], permission: { id: number } | null }} next
  * @param {Set<number>} read
+ * @param {Set<number>} mine the ids of the comments that this tab sent
  */
-export function opensPanel(previous, next, read) {
+export function opensPanel(previous, next, read, mine) {
   const asks = next.permission !== null && next.permission.id !== previous.permission?.id;
-  return asks || next.comments.some(c => needsReviewer(c, read));
+  const working = next.comments.find(c => c.status === 'working');
+  return (asks && !!working && mine.has(working.id)) || next.comments.some(c => mine.has(c.id) && needsReviewer(c, read));
+}
+
+/**
+ * The ids of the comments that this tab sent. The server numbers a comment after the tab sends it, so each sent comment
+ * names the first comment above `after` with the same text and page that an earlier sent comment does not name.
+ * @param {{ comment: string, path: string, after: number }[]} sent in the order sent, each with the highest comment id the tab knew then
+ * @param {{ id: number, comment: string, path: string }[]} comments the server's comments, in id order
+ */
+export function sentIds(sent, comments) {
+  /** @type {Set<number>} */
+  const ids = new Set();
+  for (const s of sent) {
+    const match = comments.find(c => c.id > s.after && !ids.has(c.id) && c.comment === s.comment && c.path === s.path);
+    if (match) ids.add(match.id);
+  }
+  return ids;
 }
 
 /**

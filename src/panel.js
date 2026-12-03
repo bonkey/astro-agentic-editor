@@ -21,6 +21,17 @@ export const isFinished = c => c.status !== 'queued' && c.status !== 'working';
 export const needsReviewer = (c, read) => !read.has(c.id) && (c.status === 'failed' || (c.status === 'done' && c.files.length === 0));
 
 /**
+ * Whether a state from the server opens the closed panel: Claude asks a new permission question, or a comment needs the reviewer.
+ * @param {{ permission: { id: number } | null }} previous the state before `next`
+ * @param {{ comments: Comment[], permission: { id: number } | null }} next
+ * @param {Set<number>} read
+ */
+export function opensPanel(previous, next, read) {
+  const asks = next.permission !== null && next.permission.id !== previous.permission?.id;
+  return asks || next.comments.some(c => needsReviewer(c, read));
+}
+
+/**
  * The ids of the finished comments that closing the panel marks as read.
  * Closing by hand marks them all. Closing after Send skips a comment that was on screen for less than `SEEN_AFTER`.
  * @param {Comment[]} comments

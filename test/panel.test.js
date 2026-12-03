@@ -1,10 +1,30 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { DOCK_EDGE, SEEN_AFTER, clampPosition, dockSide, needsReviewer, readOnClose } from '../src/panel.js';
-import { toolbarPlacement } from '../src/panel.js';
+import { DOCK_EDGE, SEEN_AFTER, clampPosition, dockSide, needsReviewer, opensPanel, readOnClose, toolbarPlacement } from '../src/panel.js';
 
 /** @param {number} id @param {string} status @param {string[]} [files] */
 const comment = (id, status, files = []) => ({ id, status, files });
+
+/** @param {number} id */
+const permission = id => ({ id });
+
+test('a new permission request opens the panel; the same request again does not', () => {
+  const read = new Set();
+  const comments = [comment(1, 'working')];
+  assert.equal(opensPanel({ permission: null }, { comments, permission: permission(1) }, read), true);
+  assert.equal(opensPanel({ permission: permission(1) }, { comments, permission: permission(1) }, read), false);
+  assert.equal(opensPanel({ permission: permission(1) }, { comments, permission: permission(2) }, read), true);
+  assert.equal(opensPanel({ permission: permission(1) }, { comments, permission: null }, read), false);
+});
+
+test('an unread comment that needs the reviewer opens the panel', () => {
+  const read = new Set([1]);
+  const before = { permission: null };
+  assert.equal(opensPanel(before, { comments: [comment(1, 'done'), comment(2, 'failed')], permission: null }, read), true);
+  assert.equal(opensPanel(before, { comments: [comment(1, 'done'), comment(2, 'done', ['src/pages/index.astro'])], permission: null }, read), false);
+  assert.equal(opensPanel(before, { comments: [comment(1, 'failed'), comment(2, 'working'), comment(3, 'queued')], permission: null }, read), false);
+  assert.equal(opensPanel(before, { comments: [], permission: null }, read), false);
+});
 
 test('a failure, an answer and a question back need the reviewer; an edit, a cancel and running work do not', () => {
   const read = new Set();

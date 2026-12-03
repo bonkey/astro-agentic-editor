@@ -1,7 +1,6 @@
 import { defineToolbarApp } from 'astro/toolbar';
 import { domToCanvas } from 'modern-screenshot';
-import { clampPosition, dockSide, isFinished, needsReviewer, readOnClose } from './panel.js';
-import { toolbarPlacement } from './panel.js';
+import { clampPosition, dockSide, isFinished, opensPanel, readOnClose, toolbarPlacement } from './panel.js';
 
 type Quote = { text: string; context: string; heading: string; source: string };
 type Screenshot = { data: string; mimeType: string; label: string };
@@ -530,14 +529,14 @@ export default defineToolbarApp({
         seen.set(c.id, c.status);
       }
       if (!open && next.permission && !state.permission) app.toggleNotification({ state: true, level: 'warning' });
-      const asks = next.permission !== null && next.permission.id !== state.permission?.id;
+      const previous = state;
       // A restarted dev server numbers its comments from 1 again, so a read id must still name a finished comment.
       for (const id of read) if (!next.comments.some(c => c.id === id && isFinished(c))) read.delete(id);
       localStorage.setItem(READ_KEY, JSON.stringify([...read]));
       state = next;
       renderState();
       // The panel opens, keeping the draft, when Claude waits for a permission answer or a comment ends with no edit for the page to show.
-      if (!open && (asks || next.comments.some(c => needsReviewer(c, read)))) {
+      if (!open && opensPanel(previous, next, read)) {
         restoring = true;
         app.toggleState({ state: true });
       }

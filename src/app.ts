@@ -1,6 +1,7 @@
 import { defineToolbarApp } from 'astro/toolbar';
 import { domToCanvas } from 'modern-screenshot';
 import { clampPosition, dockSide, isFinished, needsReviewer, readOnClose } from './panel.js';
+import { toolbarPlacement } from './panel.js';
 
 type Quote = { text: string; context: string; heading: string; source: string };
 type Screenshot = { data: string; mimeType: string; label: string };
@@ -250,8 +251,9 @@ export default defineToolbarApp({
     };
 
     const win = document.createElement('astro-dev-toolbar-window');
-    const placement = (window as unknown as { __astro_dev_toolbar__?: { placement?: string } }).__astro_dev_toolbar__?.placement;
-    if (placement) win.setAttribute('placement', placement);
+    // The toolbar's settings in localStorage hold the reviewer's choice of placement. Astro announces a change to every app.
+    const configured = (window as unknown as { __astro_dev_toolbar__?: { placement?: string } }).__astro_dev_toolbar__?.placement;
+    win.setAttribute('placement', toolbarPlacement(localStorage.getItem('astro:dev-toolbar:settings'), configured));
     app.onToolbarPlacementUpdated(({ placement }) => win.setAttribute('placement', placement));
     win.innerHTML = `
       <header><h2>Comment to Claude</h2><span><span class="session"></span> <button class="link details"></button>&nbsp;<button class="close" title="Close" aria-label="Close">×</button></span></header>

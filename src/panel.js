@@ -46,6 +46,24 @@ export function dockSide(x, width) {
 }
 
 /**
+ * The dev toolbar's placement, resolved as Astro resolves it: the placement saved in the toolbar's settings, else the config's `devToolbar.placement`.
+ * An unknown placement gives bottom center, as it does for Astro's own windows.
+ * @param {string | null} saved the toolbar's settings, as Astro stores them in localStorage
+ * @param {string | undefined} configured the config's placement
+ * @returns {string}
+ */
+export function toolbarPlacement(saved, configured) {
+  let stored;
+  try {
+    stored = JSON.parse(saved ?? 'null')?.placement;
+  } catch {
+    stored = undefined;
+  }
+  const placement = stored ?? configured;
+  return ['bottom-left', 'bottom-center', 'bottom-right'].includes(placement) ? placement : 'bottom-center';
+}
+
+/**
  * A free panel's position, moved inside the window. A panel larger than the window keeps its top-left corner in view.
  * @param {{ left: number, top: number }} position
  * @param {{ width: number, height: number }} panel

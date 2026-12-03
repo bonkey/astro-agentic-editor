@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { DOCK_EDGE, SEEN_AFTER, clampPosition, dockSide, needsReviewer, readOnClose } from '../src/panel.js';
+import { toolbarPlacement } from '../src/panel.js';
 
 /** @param {number} id @param {string} status @param {string[]} [files] */
 const comment = (id, status, files = []) => ({ id, status, files });
@@ -41,6 +42,24 @@ test('the pointer docks the panel at the left or right edge of the window', () =
   assert.equal(dockSide(1280 - DOCK_EDGE - 1, 1280), null);
   assert.equal(dockSide(1280 - DOCK_EDGE, 1280), 'right');
   assert.equal(dockSide(1279, 1280), 'right');
+});
+
+test('the toolbar placement comes from its saved settings, then from the config, then bottom center', () => {
+  assert.equal(toolbarPlacement(null, undefined), 'bottom-center');
+  assert.equal(toolbarPlacement(null, 'bottom-left'), 'bottom-left');
+  assert.equal(toolbarPlacement('{"placement":"bottom-right"}', 'bottom-left'), 'bottom-right');
+  assert.equal(toolbarPlacement('{"placement":"bottom-left"}', undefined), 'bottom-left');
+  // Settings saved without a placement keep the config's.
+  assert.equal(toolbarPlacement('{"verbose":true}', 'bottom-right'), 'bottom-right');
+});
+
+test('an unknown or unreadable toolbar placement falls back like Astro does', () => {
+  // Astro ignores an unknown config placement.
+  assert.equal(toolbarPlacement(null, 'top-left'), 'bottom-center');
+  // Astro's windows reject an unknown saved placement and stay at bottom center.
+  assert.equal(toolbarPlacement('{"placement":"top-left"}', 'bottom-right'), 'bottom-center');
+  assert.equal(toolbarPlacement('not json', 'bottom-right'), 'bottom-right');
+  assert.equal(toolbarPlacement('null', 'bottom-left'), 'bottom-left');
 });
 
 test('a panel position stays inside the window', () => {

@@ -184,7 +184,9 @@ const STYLE = `
   /* The boxes below set their own display, which would otherwise override the hidden attribute. */
   [hidden] { display: none !important; }
   header { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; cursor: move; user-select: none; touch-action: none; }
-  h2 { margin: 0; font-size: 15px; color: #fff; }
+  h2 { margin: 0; font-size: 15px; color: #fff; flex: none; }
+  /* When the session line leaves no room, the details toggle and the close button wrap together under it, at the right. */
+  header > span { text-align: right; }
   .session { font-size: 12px; color: #9a9ca5; }
   .quote { display: flex; gap: 8px; align-items: flex-start; border-left: 3px solid #facc15; padding: 4px 8px; background: #1b1e24; border-radius: 4px; font-size: 13px; }
   .quote p { margin: 0; flex: 1; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
@@ -195,7 +197,7 @@ const STYLE = `
   button { font: inherit; font-size: 12px; cursor: pointer; border-radius: 6px; border: 1px solid #343841; background: #232630; color: #fff; padding: 4px 10px; }
   button.primary { background: #8a63d2; border-color: #8a63d2; }
   button.link { background: none; border: none; color: #9a9ca5; padding: 0; text-decoration: underline; }
-  button.x { background: none; border: none; color: #9a9ca5; padding: 0 2px; font-size: 14px; line-height: 1; }
+  button.x, button.close { background: none; border: none; color: #9a9ca5; padding: 0 2px; font-size: 14px; line-height: 1; }
   select { font: inherit; font-size: 12px; border-radius: 6px; border: 1px solid #343841; background: #232630; color: #fff; padding: 3px 4px; }
   .screenshot { margin-right: 6px; }
   .permission { border: 1px solid #facc15; border-radius: 6px; padding: 8px; font-size: 13px; display: grid; gap: 6px; }
@@ -252,7 +254,7 @@ export default defineToolbarApp({
     if (placement) win.setAttribute('placement', placement);
     app.onToolbarPlacementUpdated(({ placement }) => win.setAttribute('placement', placement));
     win.innerHTML = `
-      <header><h2>Comment to Claude</h2><span><span class="session"></span> <button class="link details"></button></span></header>
+      <header><h2>Comment to Claude</h2><span><span class="session"></span> <button class="link details"></button>&nbsp;<button class="close" title="Close" aria-label="Close">×</button></span></header>
       <div class="permission" hidden></div>
       <div class="quote" hidden><p></p><button class="x" title="Comment on the whole page instead">×</button></div>
       <p class="scope"></p>
@@ -464,6 +466,8 @@ export default defineToolbarApp({
       else localStorage.removeItem(DETAILS_KEY);
       renderState();
     });
+    // Closes the panel as the toolbar icon does. The toolbar ignores Escape while it is hidden, which it usually is after the panel opens by itself.
+    $<HTMLButtonElement>('.close').addEventListener('click', () => app.toggleState({ state: false }));
     $<HTMLButtonElement>('.x').addEventListener('click', dropQuote);
     permissionBox.addEventListener('click', event => {
       const button = (event.target as Element).closest<HTMLButtonElement>('button[data-option]');

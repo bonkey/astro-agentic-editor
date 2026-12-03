@@ -1,6 +1,6 @@
 {
   "name": "astro-claude-comments",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Comment on a page of your Astro dev site, with or without selected text, and Claude Code edits the source.",
   "type": "module",
   "license": "MIT",

@@ -27,7 +27,7 @@ One Claude session starts with the first comment and lasts as long as the dev se
 - Claude Code 2.1.328 or later, installed and signed in. The integration runs `claude` from your `PATH`. Set `CLAUDE_CODE_EXECUTABLE` to use another binary.
 - [Auto mode](https://code.claude.com/docs/en/permission-modes#eliminate-prompts-with-auto-mode) available to your account. If a `disableAutoMode` setting turns it off, every comment fails with "Mode auto is not available in this session". With a model that doesn't support auto mode, the session falls back to `acceptEdits` mode, which asks before most commands.
 
-Tested with Astro 7.4.13 and Claude Code 2.1.334 on macOS.
+Tested with Astro 7.4.14 and Claude Code 2.1.335 on macOS.
 
 ## Install
 

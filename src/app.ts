@@ -171,6 +171,7 @@ const STYLE = `
   button.link { background: none; border: none; color: #9a9ca5; padding: 0; text-decoration: underline; }
   button.x { background: none; border: none; color: #9a9ca5; padding: 0 2px; font-size: 14px; line-height: 1; }
   select { font: inherit; font-size: 12px; border-radius: 6px; border: 1px solid #343841; background: #232630; color: #fff; padding: 3px 4px; }
+  .screenshot { margin-right: 6px; }
   .permission { border: 1px solid #facc15; border-radius: 6px; padding: 8px; font-size: 13px; display: grid; gap: 6px; }
   .permission div { display: flex; gap: 6px; flex-wrap: wrap; }
   ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; overflow-y: auto; min-height: 0; }
@@ -223,7 +224,7 @@ export default defineToolbarApp({
       <div class="quote" hidden><p></p><button class="x" title="Comment on the whole page instead">×</button></div>
       <p class="scope"></p>
       <textarea placeholder="Select text on the page to comment on it, or write about the whole page."></textarea>
-      <div class="row"><span><select class="screenshot" title="Screenshot to attach"><option value="none">No screenshot</option><option value="viewport">Visible area</option><option value="page">Whole page</option></select> ⌘↩ to send</span><span><button class="link show-finished"></button> <button class="primary send">Send</button></span></div>
+      <div class="row"><span><select class="screenshot" title="Screenshot to attach"><option value="none">No screenshot</option><option value="viewport">Visible area</option><option value="page">Whole page</option></select> cmd-return to send</span><span><button class="link show-finished"></button> <button class="primary send">Send</button></span></div>
       <ol></ol>`;
     const style = document.createElement('style');
     style.textContent = STYLE;

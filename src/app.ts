@@ -20,6 +20,8 @@ type Draft = { comment: string; quote: Quote | null };
 
 const HIGHLIGHT = 'claude-comment-quote';
 const OPEN_KEY = 'claude-comments:open';
+const READ_KEY = 'claude-comments:read';
+const SHOW_FINISHED_KEY = 'claude-comments:show-finished';
 const draftKey = () => `claude-comments:draft:${location.pathname}`;
 const BLOCKS = 'p, li, h1, h2, h3, h4, h5, h6, blockquote, figcaption, td, th, pre, dd, dt';
 
@@ -78,6 +80,17 @@ function readDraft(): Draft {
   }
 }
 
+const isFinished = (c: CommentState) => c.status !== 'queued' && c.status !== 'working';
+
+/** Ids of the finished comments that were in the list when the panel last closed. */
+function readIds(): Set<number> {
+  try {
+    return new Set(JSON.parse(sessionStorage.getItem(READ_KEY) ?? '[]'));
+  } catch {
+    return new Set();
+  }
+}
+
 const STYLE = `
   :host astro-dev-toolbar-window { width: min(460px, calc(100vw - 32px)); max-height: min(640px, calc(100vh - 100px)); padding: 16px; gap: 10px; }
   /* The boxes below set their own display, which would otherwise override the hidden attribute. */
@@ -121,6 +134,8 @@ export default defineToolbarApp({
     let restoring = false;
     let state: PanelState = { session: 'off', comments: [], permission: null };
     const seen = new Map<number, CommentState['status']>();
+    const read = readIds();
+    let showFinished = sessionStorage.getItem(SHOW_FINISHED_KEY) === '1';
 
     // The quoted range stays marked on the page while the textarea has focus.
     const pageStyle = document.createElement('style');
@@ -142,7 +157,7 @@ export default defineToolbarApp({
       <div class="quote" hidden><p></p><button class="x" title="Comment on the whole page instead">×</button></div>
       <p class="scope"></p>
       <textarea placeholder="Select text on the page to comment on it, or write about the whole page."></textarea>
-      <div class="row"><span>⌘↩ to send</span><span><button class="link clear">Clear finished</button> <button class="primary send">Send</button></span></div>
+      <div class="row"><span>⌘↩ to send</span><span><button class="link show-finished"></button> <button class="primary send">Send</button></span></div>
       <ol></ol>`;
     const style = document.createElement('style');
     style.textContent = STYLE;
@@ -155,6 +170,7 @@ export default defineToolbarApp({
     const list = $<HTMLOListElement>('ol');
     const sessionLine = $<HTMLSpanElement>('.session');
     const permissionBox = $<HTMLDivElement>('.permission');
+    const showFinishedButton = $<HTMLButtonElement>('.show-finished');
     textarea.value = draft.comment;
 
     const saveDraft = () => {
@@ -205,7 +221,9 @@ export default defineToolbarApp({
             .join('')}</div>`
         : '';
 
-      list.innerHTML = [...state.comments]
+      showFinishedButton.textContent = showFinished ? 'Hide finished' : 'Show finished';
+      list.innerHTML = state.comments
+        .filter(c => showFinished || !isFinished(c) || !read.has(c.id))
         .reverse()
         .map(c => `
           <li class="${c.status}">
@@ -243,7 +261,12 @@ export default defineToolbarApp({
       }
     });
     $<HTMLButtonElement>('.send').addEventListener('click', send);
-    $<HTMLButtonElement>('.clear').addEventListener('click', () => server.send('claude-comments:clear', {}));
+    showFinishedButton.addEventListener('click', () => {
+      showFinished = !showFinished;
+      if (showFinished) sessionStorage.setItem(SHOW_FINISHED_KEY, '1');
+      else sessionStorage.removeItem(SHOW_FINISHED_KEY);
+      renderState();
+    });
     $<HTMLButtonElement>('.x').addEventListener('click', dropQuote);
     permissionBox.addEventListener('click', event => {
       const button = (event.target as Element).closest<HTMLButtonElement>('button[data-option]');
@@ -272,6 +295,11 @@ export default defineToolbarApp({
       } else {
         sessionStorage.removeItem(OPEN_KEY);
         highlight(null);
+        // Closing marks the finished comments as read. A reload does not close the panel,
+        // so a reply that arrives around Claude's edit stays in the list.
+        for (const c of state.comments) if (isFinished(c)) read.add(c.id);
+        sessionStorage.setItem(READ_KEY, JSON.stringify([...read]));
+        renderState();
       }
     });
 
@@ -284,6 +312,9 @@ export default defineToolbarApp({
         seen.set(c.id, c.status);
       }
       if (!open && next.permission && !state.permission) app.toggleNotification({ state: true, level: 'warning' });
+      // A restarted dev server numbers its comments from 1 again, so a read id must still name a finished comment.
+      for (const id of read) if (!next.comments.some(c => c.id === id && isFinished(c))) read.delete(id);
+      sessionStorage.setItem(READ_KEY, JSON.stringify([...read]));
       state = next;
       renderState();
     });

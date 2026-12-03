@@ -138,12 +138,6 @@ export class CommentAgent {
     }
   }
 
-  clearFinished() {
-    this.comments = this.comments.filter(c => c.status === 'queued' || c.status === 'working');
-    for (const id of this.prompts.keys()) if (!this.comments.some(c => c.id === id)) this.prompts.delete(id);
-    this.emit();
-  }
-
   async pump() {
     if (this.current) return;
     const next = this.comments.find(c => c.status === 'queued');

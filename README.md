@@ -15,7 +15,7 @@ An [Astro](https://astro.build/) dev toolbar app. Comment on a page of your runn
    - for a comment without a quote, the section in view
 4. Claude edits the source and the dev server reloads the page. The panel reopens with Claude's reply and the files it edited. A question gets an answer and no edit.
 
-One Claude session starts with the first comment and lasts as long as the dev server. Comments run one at a time, in the order you send them, and you can cancel a queued or running one. A draft survives a reload.
+One Claude session starts with the first comment and lasts as long as the dev server. Comments run one at a time, in the order you send them, and you can cancel a queued or running one. Closing the panel hides the comments that have finished. **Show finished** brings them back. A draft survives a reload.
 
 `astro build` is unchanged. The integration adds the app only in `astro dev`.
 

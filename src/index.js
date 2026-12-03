@@ -20,7 +20,7 @@ function adapterPath() {
  * @param {import('./index.d.ts').ClaudeCommentsOptions} [options]
  * @returns {import('astro').AstroIntegration}
  */
-export function claudeComments({ instructions } = {}) {
+export function claudeComments({ instructions, screenshot = 'none' } = {}) {
   /** @type {URL} */
   let root;
   // A restart re-imports the config and calls this function again, so the running agent lives on globalThis,
@@ -29,7 +29,7 @@ export function claudeComments({ instructions } = {}) {
   return {
     name: 'astro-claude-comments',
     hooks: {
-      'astro:config:setup': ({ command, config, addDevToolbarApp }) => {
+      'astro:config:setup': ({ command, config, addDevToolbarApp, updateConfig }) => {
         root = config.root;
         if (command !== 'dev') return;
         addDevToolbarApp({
@@ -38,6 +38,8 @@ export function claudeComments({ instructions } = {}) {
           icon: ICON,
           entrypoint: fileURLToPath(new URL('./app.ts', import.meta.url)),
         });
+        // Bundles the panel's screenshot library at startup. For a linked package, Vite would otherwise find it when the panel loads and reload the page.
+        updateConfig({ vite: { optimizeDeps: { include: ['astro-claude-comments > modern-screenshot'] } } });
       },
       'astro:server:setup': async ({ toolbar, logger }) => {
         // Astro re-imports only the config file on a restart; the query loads the current agent code each time.
@@ -52,7 +54,10 @@ export function claudeComments({ instructions } = {}) {
           onChange: state => toolbar.send('claude-comments:state', state),
         });
         store.claudeCommentsAgent = current;
-        toolbar.on('claude-comments:hello', () => toolbar.send('claude-comments:state', current.state()));
+        toolbar.on('claude-comments:hello', () => {
+          toolbar.send('claude-comments:config', { screenshot });
+          toolbar.send('claude-comments:state', current.state());
+        });
         toolbar.on('claude-comments:add', data => current.add(/** @type {import('./agent.js').NewComment} */ (data)));
         toolbar.on('claude-comments:permission', data => current.answerPermission(/** @type {{ id: number, optionId: string | null }} */ (data)));
         toolbar.on('claude-comments:cancel', data => current.cancel(/** @type {{ id: number }} */ (data)));

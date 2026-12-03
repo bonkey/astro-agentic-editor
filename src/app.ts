@@ -1,6 +1,8 @@
 import { defineToolbarApp } from 'astro/toolbar';
+import { domToCanvas } from 'modern-screenshot';
 
 type Quote = { text: string; context: string; heading: string; source: string };
+type Screenshot = { data: string; mimeType: string; label: string };
 type CommentState = {
   id: number;
   comment: string;
@@ -22,7 +24,12 @@ const HIGHLIGHT = 'claude-comment-quote';
 const OPEN_KEY = 'claude-comments:open';
 const READ_KEY = 'claude-comments:read';
 const SHOW_FINISHED_KEY = 'claude-comments:show-finished';
+const SCREENSHOT_KEY = 'claude-comments:screenshot';
 const draftKey = () => `claude-comments:draft:${location.pathname}`;
+/** Whole-page screenshots stop after this many viewport-height slices. */
+const MAX_SLICES = 4;
+/** The longest image edge that Claude reads without downscaling. */
+const MAX_EDGE = 2576;
 const BLOCKS = 'p, li, h1, h2, h3, h4, h5, h6, blockquote, figcaption, td, th, pre, dd, dt';
 
 const escape = (text: string) =>
@@ -72,6 +79,61 @@ function quoteOf(range: Range): Quote | null {
   };
 }
 
+const opaque = (color: string) => color !== 'transparent' && !/[,/]\s*0\)$/.test(color);
+
+/** A region of `source` as a JPEG, scaled down when its long edge is over `MAX_EDGE`. */
+function encode(source: HTMLCanvasElement, y: number, width: number, height: number, background: string) {
+  const scale = Math.min(1, MAX_EDGE / Math.max(width, height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(width * scale);
+  canvas.height = Math.round(height * scale);
+  const context = canvas.getContext('2d')!;
+  // The page background paints the whole browser window but only the root element's box in the capture.
+  context.fillStyle = background;
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.drawImage(source, 0, y, width, height, 0, 0, canvas.width, canvas.height);
+  // The browser falls back to PNG for a type it cannot encode, so the type comes from the data URL.
+  const [, mimeType = '', data = ''] = /^data:([^;,]+);base64,(.*)$/.exec(canvas.toDataURL('image/jpeg', 0.85)) ?? [];
+  return { mimeType, data };
+}
+
+/** The visible area, or the whole page in viewport-height slices, at CSS pixel scale and without the dev toolbar. */
+async function capture(mode: 'viewport' | 'page', quoted: Range | null): Promise<Screenshot[]> {
+  const root = document.documentElement;
+  const width = root.clientWidth;
+  const view = window.innerHeight;
+  const page = root.scrollHeight;
+  const [left, top] = mode === 'viewport' ? [window.scrollX, window.scrollY] : [0, 0];
+  const height = mode === 'viewport' ? view : Math.min(page, view * MAX_SLICES);
+  const background = [root, document.body].map(e => getComputedStyle(e).backgroundColor).find(opaque) ?? '#fff';
+  const canvas = await domToCanvas(root, {
+    width,
+    height,
+    scale: 1,
+    // Moving the page up by the scroll offset puts the area in view at the top. Fixed elements keep their place.
+    style: { position: 'relative', left: `${-left}px`, top: `${-top}px` },
+    filter: node => !(node instanceof Element && node.localName.startsWith('astro-dev-toolbar')),
+  });
+  if (quoted) {
+    const context = canvas.getContext('2d')!;
+    context.strokeStyle = '#facc15';
+    context.lineWidth = 3;
+    for (const r of quoted.getClientRects()) {
+      context.strokeRect(r.left + window.scrollX - left - 2, r.top + window.scrollY - top - 2, r.width + 4, r.height + 4);
+    }
+  }
+  if (mode === 'viewport') {
+    return [{ ...encode(canvas, 0, width, view, background), label: `Visible area, ${width}×${view} CSS px, scrolled to y=${Math.round(top)} of ${page} px` }];
+  }
+  const count = Math.ceil(height / view);
+  return Array.from({ length: count }, (_, i) => {
+    const y = i * view;
+    const sliceHeight = Math.min(view, height - y);
+    const cut = i === count - 1 && page > height ? `; the page continues to ${page} px and was cut here` : '';
+    return { ...encode(canvas, y, width, sliceHeight, background), label: `Whole page, slice ${i + 1} of ${count}: y=${y} to ${y + sliceHeight} of ${page} px${cut}` };
+  });
+}
+
 function readDraft(): Draft {
   try {
     return { comment: '', quote: null, ...JSON.parse(sessionStorage.getItem(draftKey()) ?? '{}') };
@@ -108,6 +170,7 @@ const STYLE = `
   button.primary { background: #8a63d2; border-color: #8a63d2; }
   button.link { background: none; border: none; color: #9a9ca5; padding: 0; text-decoration: underline; }
   button.x { background: none; border: none; color: #9a9ca5; padding: 0 2px; font-size: 14px; line-height: 1; }
+  select { font: inherit; font-size: 12px; border-radius: 6px; border: 1px solid #343841; background: #232630; color: #fff; padding: 3px 4px; }
   .permission { border: 1px solid #facc15; border-radius: 6px; padding: 8px; font-size: 13px; display: grid; gap: 6px; }
   .permission div { display: flex; gap: 6px; flex-wrap: wrap; }
   ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; overflow-y: auto; min-height: 0; }
@@ -132,6 +195,8 @@ export default defineToolbarApp({
     let quote: Quote | null = draft.quote;
     let open = false;
     let restoring = false;
+    let capturing = false;
+    let quotedRange: Range | null = null;
     let state: PanelState = { session: 'off', comments: [], permission: null };
     const seen = new Map<number, CommentState['status']>();
     const read = readIds();
@@ -142,6 +207,7 @@ export default defineToolbarApp({
     pageStyle.textContent = `::highlight(${HIGHLIGHT}) { background-color: rgba(250, 204, 21, .45); color: inherit; }`;
     document.head.append(pageStyle);
     const highlight = (range: Range | null) => {
+      quotedRange = range;
       if (!('highlights' in CSS)) return;
       if (range) CSS.highlights.set(HIGHLIGHT, new Highlight(range));
       else CSS.highlights.delete(HIGHLIGHT);
@@ -157,7 +223,7 @@ export default defineToolbarApp({
       <div class="quote" hidden><p></p><button class="x" title="Comment on the whole page instead">×</button></div>
       <p class="scope"></p>
       <textarea placeholder="Select text on the page to comment on it, or write about the whole page."></textarea>
-      <div class="row"><span>⌘↩ to send</span><span><button class="link show-finished"></button> <button class="primary send">Send</button></span></div>
+      <div class="row"><span><select class="screenshot" title="Screenshot to attach"><option value="none">No screenshot</option><option value="viewport">Visible area</option><option value="page">Whole page</option></select> ⌘↩ to send</span><span><button class="link show-finished"></button> <button class="primary send">Send</button></span></div>
       <ol></ol>`;
     const style = document.createElement('style');
     style.textContent = STYLE;
@@ -171,7 +237,11 @@ export default defineToolbarApp({
     const sessionLine = $<HTMLSpanElement>('.session');
     const permissionBox = $<HTMLDivElement>('.permission');
     const showFinishedButton = $<HTMLButtonElement>('.show-finished');
+    const sendButton = $<HTMLButtonElement>('.send');
+    const screenshotMode = $<HTMLSelectElement>('select.screenshot');
     textarea.value = draft.comment;
+    // The choice lasts for the browser tab; until the reviewer makes one, the integration's option sets it.
+    screenshotMode.value = sessionStorage.getItem(SCREENSHOT_KEY) ?? 'none';
 
     const saveDraft = () => {
       if (textarea.value || quote) sessionStorage.setItem(draftKey(), JSON.stringify({ comment: textarea.value, quote }));
@@ -239,13 +309,31 @@ export default defineToolbarApp({
         .join('');
     };
 
-    const send = () => {
+    const send = async () => {
       const comment = textarea.value.trim();
-      if (!comment) return;
+      if (!comment || capturing) return;
+      // Selecting text during the capture must not change the comment being sent.
+      const sentQuote = quote;
+      const mode = screenshotMode.value;
+      let screenshots: Screenshot[] = [];
+      if (mode === 'viewport' || mode === 'page') {
+        capturing = textarea.readOnly = sendButton.disabled = true;
+        sendButton.textContent = 'Capturing…';
+        try {
+          screenshots = await capture(mode, quotedRange);
+        } catch (error) {
+          scope.textContent = `The screenshot failed: ${error instanceof Error ? error.message : String(error)}. Choose “No screenshot” to send without one.`;
+          return;
+        } finally {
+          capturing = textarea.readOnly = sendButton.disabled = false;
+          sendButton.textContent = 'Send';
+        }
+      }
       server.send('claude-comments:add', {
         comment,
-        quote,
+        quote: sentQuote,
         page: { path: location.pathname, title: document.title, section: sectionInView() },
+        screenshots,
       });
       textarea.value = '';
       dropQuote();
@@ -257,10 +345,11 @@ export default defineToolbarApp({
       event.stopPropagation();
       if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
         event.preventDefault();
-        send();
+        void send();
       }
     });
-    $<HTMLButtonElement>('.send').addEventListener('click', send);
+    sendButton.addEventListener('click', () => void send());
+    screenshotMode.addEventListener('change', () => sessionStorage.setItem(SCREENSHOT_KEY, screenshotMode.value));
     showFinishedButton.addEventListener('click', () => {
       showFinished = !showFinished;
       if (showFinished) sessionStorage.setItem(SHOW_FINISHED_KEY, '1');
@@ -303,6 +392,12 @@ export default defineToolbarApp({
       }
     });
 
+    server.on<{ screenshot: string }>('claude-comments:config', ({ screenshot }) => {
+      if (sessionStorage.getItem(SCREENSHOT_KEY)) return;
+      screenshotMode.value = screenshot;
+      // An unknown value selects no option.
+      if (!screenshotMode.value) screenshotMode.value = 'none';
+    });
     server.on<PanelState>('claude-comments:state', next => {
       for (const c of next.comments) {
         const before = seen.get(c.id);

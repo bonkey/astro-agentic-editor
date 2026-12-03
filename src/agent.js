@@ -6,7 +6,8 @@ import * as acp from '@agentclientprotocol/sdk';
 /**
  * @typedef {{ text: string, context: string, heading: string, source: string }} Quote
  * @typedef {{ path: string, title: string, section: string }} PageInfo
- * @typedef {{ comment: string, page: PageInfo, quote: Quote | null }} NewComment
+ * @typedef {{ data: string, mimeType: string, label: string }} Screenshot
+ * @typedef {{ comment: string, page: PageInfo, quote: Quote | null, screenshots?: Screenshot[] }} NewComment
  * @typedef {'queued' | 'working' | 'done' | 'failed' | 'cancelled'} Status
  * @typedef {{ id: number, comment: string, path: string, quote: string, status: Status, activity: string, reply: string, files: string[] }} CommentState
  * @typedef {{ id: number, title: string, options: { optionId: string, name: string, kind: string }[] }} PermissionState
@@ -17,6 +18,7 @@ const SYSTEM_PROMPT = `You run behind the comment panel of this site's dev serve
 
 - Quoted text is copied from the rendered page. The source can differ in markup, so search for its words. "Rendered inside" names the template that rendered the quote.
 - A comment with no quote is about the page, or about the section it names.
+- Screenshots, when attached, show the page as the reviewer saw it. A yellow outline marks the quoted text.
 - If the comment asks a question or is unclear, answer it without editing.
 - Edit files only. Do not commit, push, build, or start a server: the reviewer watches the dev server reload.
 - You are a delegate of the comment panel, not an interactive session.
@@ -33,8 +35,25 @@ function formatPrompt(c) {
   } else if (c.page.section) {
     lines.push(`Section in view: ${JSON.stringify(c.page.section)}`);
   }
+  if (c.screenshots?.length) lines.push('', 'Screenshots, in order:', ...c.screenshots.map((s, i) => `${i + 1}. ${s.label}`));
   lines.push('', 'Comment:', '"""', c.comment, '"""');
   return lines.join('\n');
+}
+
+/** The image types Claude reads, and the largest base64 image that every Claude platform accepts (Amazon Bedrock's limit). */
+const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
+const MAX_IMAGE_BASE64 = 5 * 1024 * 1024;
+const MAX_SCREENSHOTS = 4;
+
+/**
+ * The screenshots that Claude can take. An image the session cannot send would stay in its history and fail every later prompt.
+ * @param {Screenshot[] | undefined} screenshots
+ */
+function validScreenshots(screenshots) {
+  return (Array.isArray(screenshots) ? screenshots : [])
+    .slice(0, MAX_SCREENSHOTS)
+    .filter(s => IMAGE_TYPES.includes(s?.mimeType) && typeof s.data === 'string' && s.data.length > 0 && s.data.length <= MAX_IMAGE_BASE64)
+    .map(s => ({ data: s.data, mimeType: s.mimeType, label: String(s.label ?? '') }));
 }
 
 function claudeExecutable() {
@@ -75,6 +94,8 @@ export class CommentAgent {
   messageId = null;
   /** The full prompt of each comment, kept out of the panel state. @type {Map<number, string>} */
   prompts = new Map();
+  /** The screenshots of each comment that has not been sent yet, kept out of the panel state. @type {Map<number, Screenshot[]>} */
+  images = new Map();
   nextId = 1;
   nextPermissionId = 1;
 
@@ -105,7 +126,12 @@ export class CommentAgent {
     const comment = input.comment?.trim();
     if (!comment) return;
     const id = this.nextId++;
-    this.prompts.set(id, formatPrompt({ ...input, comment }));
+    const screenshots = validScreenshots(input.screenshots);
+    if (screenshots.length < (input.screenshots?.length ?? 0)) {
+      this.logger.warn('Left out screenshots that were not JPEG, PNG or WebP, over 5 MB, or after the fourth');
+    }
+    if (screenshots.length) this.images.set(id, screenshots);
+    this.prompts.set(id, formatPrompt({ ...input, comment, screenshots }));
     this.comments.push({
       id,
       comment,
@@ -131,6 +157,7 @@ export class CommentAgent {
     if (!comment) return;
     if (comment.status === 'queued') {
       comment.status = 'cancelled';
+      this.images.delete(id);
       this.emit();
     } else if (comment === this.current && this.conn && this.sessionId) {
       for (const p of [...this.permissions]) p.resolve(null);
@@ -146,16 +173,21 @@ export class CommentAgent {
     next.status = 'working';
     next.activity = 'Starting Claude…';
     this.emit();
+    // The comment runs once, so its screenshots are freed whether or not the prompt goes through.
+    const images = this.images.get(next.id) ?? [];
+    this.images.delete(next.id);
     try {
       const sessionId = await this.ensureSession();
       next.activity = '';
       this.replyClosed = false;
       this.emit();
-      const prompt = this.prompts.get(next.id) ?? next.comment;
-      const result = await /** @type {import('@agentclientprotocol/sdk').ClientConnection} */ (this.conn).agent.request('session/prompt', {
-        sessionId,
-        prompt: [{ type: 'text', text: prompt }],
-      });
+      // Claude reads images best when they come before the text about them.
+      /** @type {import('@agentclientprotocol/sdk').ContentBlock[]} */
+      const prompt = [
+        ...images.map(({ data, mimeType }) => ({ type: /** @type {const} */ ('image'), data, mimeType })),
+        { type: 'text', text: this.prompts.get(next.id) ?? next.comment },
+      ];
+      const result = await /** @type {import('@agentclientprotocol/sdk').ClientConnection} */ (this.conn).agent.request('session/prompt', { sessionId, prompt });
       next.status = result.stopReason === 'cancelled' ? 'cancelled' : 'done';
     } catch (error) {
       next.status = 'failed';

@@ -8,12 +8,14 @@ An [Astro](https://astro.build/) dev toolbar app. Comment on a page of your runn
 
 1. Open **Comment to Claude** in the dev toolbar. Text you selected on the page becomes the quote and stays highlighted. With nothing selected, the comment is about the whole page.
 2. While the panel is open, selecting other text replaces the quote. The × button drops it.
-3. Press ⌘↩ (Ctrl+Enter) or **Send**. The comment goes to Claude Code over the [Agent Client Protocol](https://agentclientprotocol.com/) (ACP), with:
+3. Pick a screenshot in the menu next to **Send**: **No screenshot**, **Visible area**, or **Whole page**. The choice lasts until you close the browser tab.
+4. Press ⌘↩ (Ctrl+Enter) or **Send**. The comment goes to Claude Code over the [Agent Client Protocol](https://agentclientprotocol.com/) (ACP), with:
    - the page path and title
    - the quoted text, the paragraph around it and the heading above it
    - the template that rendered the quote, from the `data-astro-source-file` attribute that `astro dev` adds
    - for a comment without a quote, the section in view
-4. Claude edits the source and the dev server reloads the page. The panel reopens with Claude's reply and the files it edited. A question gets an answer and no edit.
+   - the screenshot you picked, without the dev toolbar. A yellow outline marks the quote. A whole page goes as up to four slices, each one window high, and a longer page is cut after the fourth.
+5. Claude edits the source and the dev server reloads the page. The panel reopens with Claude's reply and the files it edited. A question gets an answer and no edit.
 
 One Claude session starts with the first comment and lasts as long as the dev server. Comments run one at a time, in the order you send them, and you can cancel a queued or running one. Closing the panel hides the comments that have finished. **Show finished** brings them back. A draft survives a reload.
 
@@ -61,6 +63,7 @@ Run `astro dev` and click the speech bubble in the dev toolbar.
 | Option | Default | Description |
 | --- | --- | --- |
 | `instructions` | none | Text added to the end of Claude's system prompt. Say where your pages, posts and templates live, and give any rules for edits. |
+| `screenshot` | `'none'` | The screenshot the panel attaches until you pick another: `'none'`, `'viewport'` for the visible area, or `'page'` for the whole page. |
 
 ## Before you use it
 
@@ -68,10 +71,12 @@ Run `astro dev` and click the speech bubble in the dev toolbar.
 - **Claude acts without asking.** The session runs in Claude Code's [auto mode](https://code.claude.com/docs/en/permission-modes): a classifier reviews tool calls in place of a permission prompt and blocks the ones it judges risky. Claude edits files and runs commands, such as `git status`, without asking you. When Claude does ask for permission, the panel shows the request and its options.
 - **Anyone who can open the dev site can send comments.** Comments reach the dev server over its WebSocket, and Claude acts on them without asking. Don't run `astro dev --host` on a network you don't trust.
 - **Two sessions can edit one file.** If Claude Code also works on the project in a terminal, the two sessions' edits can collide.
+- **Screenshots go to Anthropic.** Like the comment text, a screenshot is sent to Claude and stays in the session's history, including Claude Code's transcript on disk. Every later comment in the session carries it as context.
+- **A screenshot is drawn from the page's HTML, not copied from the screen.** Cross-origin iframes, such as video embeds, come out blank, and images from other sites can be missing.
 
 ## How it is built
 
-[`src/index.js`](src/index.js) registers the toolbar app with [Astro's dev toolbar API](https://docs.astro.build/en/reference/dev-toolbar-app-reference/). [`src/app.ts`](src/app.ts) is the panel in the browser. [`src/agent.js`](src/agent.js) starts [claude-agent-acp](https://github.com/agentclientprotocol/claude-agent-acp), the ACP adapter for Claude Code, and keeps the session and the comment queue on the dev server.
+[`src/index.js`](src/index.js) registers the toolbar app with [Astro's dev toolbar API](https://docs.astro.build/en/reference/dev-toolbar-app-reference/). [`src/app.ts`](src/app.ts) is the panel in the browser, and takes screenshots with [modern-screenshot](https://github.com/qq15725/modern-screenshot). [`src/agent.js`](src/agent.js) starts [claude-agent-acp](https://github.com/agentclientprotocol/claude-agent-acp), the ACP adapter for Claude Code, and keeps the session and the comment queue on the dev server.
 
 ## License
 

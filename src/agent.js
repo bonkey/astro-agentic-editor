@@ -211,8 +211,9 @@ export class CommentAgent {
       mcpServers: [],
       _meta: { systemPrompt: { append: this.systemPrompt } },
     });
-    // Edits inside the repository go through without a prompt; anything else is asked in the panel.
-    await conn.agent.request('session/set_mode', { sessionId: session.sessionId, modeId: 'acceptEdits' });
+    // In auto mode a classifier reviews tool calls in place of a prompt and blocks the risky ones.
+    // A permission request that still reaches the client shows in the panel.
+    await conn.agent.request('session/set_mode', { sessionId: session.sessionId, modeId: 'auto' });
     this.sessionId = session.sessionId;
     this.sessionStatus = 'ready';
     this.logger.info('Claude session ready for page comments');

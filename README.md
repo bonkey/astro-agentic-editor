@@ -23,6 +23,7 @@ One Claude session starts with the first comment and lasts as long as the dev se
 
 - Astro 7 and Node.js 22 or later.
 - Claude Code 2.1.328 or later, installed and signed in. The integration runs `claude` from your `PATH`. Set `CLAUDE_CODE_EXECUTABLE` to use another binary.
+- [Auto mode](https://code.claude.com/docs/en/permission-modes#eliminate-prompts-with-auto-mode) available to your account. If a `disableAutoMode` setting turns it off, every comment fails with "Mode auto is not available in this session". With a model that doesn't support auto mode, the session falls back to `acceptEdits` mode, which asks before most commands.
 
 Tested with Astro 7.4.13 and Claude Code 2.1.334 on macOS.
 
@@ -64,8 +65,8 @@ Run `astro dev` and click the speech bubble in the dev toolbar.
 ## Before you use it
 
 - **It runs your own Claude Code.** The session uses your account and loads your settings: `CLAUDE.md`, hooks, MCP servers, plugins and permission rules. If your setup starts every session with its own routine, tell this session to skip it in `instructions`.
-- **Edits need no approval.** The session runs in Claude Code's `acceptEdits` mode, so Claude edits files in the project without asking. Other tools follow your permission rules. When Claude asks for permission, the panel shows the request and its options.
-- **Anyone who can open the dev site can send comments.** Comments reach the dev server over its WebSocket. Don't run `astro dev --host` on a network you don't trust.
+- **Claude acts without asking.** The session runs in Claude Code's [auto mode](https://code.claude.com/docs/en/permission-modes): a classifier reviews tool calls in place of a permission prompt and blocks the ones it judges risky. Claude edits files and runs commands, such as `git status`, without asking you. When Claude does ask for permission, the panel shows the request and its options.
+- **Anyone who can open the dev site can send comments.** Comments reach the dev server over its WebSocket, and Claude acts on them without asking. Don't run `astro dev --host` on a network you don't trust.
 - **Two sessions can edit one file.** If Claude Code also works on the project in a terminal, the two sessions' edits can collide.
 
 ## How it is built

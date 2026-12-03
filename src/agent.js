@@ -317,6 +317,20 @@ export class CommentAgent {
     this.emit();
   }
 
+  /**
+   * A file in the project changed on disk. While a comment runs, the change is one of its edits, whichever tool made it.
+   * Astro's own files in `.astro/` are left out.
+   * @param {string} path
+   */
+  fileChanged(path) {
+    const comment = this.current;
+    if (!comment || !path.startsWith(`${this.root}/`)) return;
+    const relative = path.slice(this.root.length + 1);
+    if (relative.startsWith('.astro/') || comment.files.includes(relative)) return;
+    comment.files.push(relative);
+    this.emit();
+  }
+
   dispose() {
     // The server this agent reported to may be closed already.
     this.onChange = () => {};

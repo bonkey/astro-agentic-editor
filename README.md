@@ -74,7 +74,7 @@ Run `astro dev` and click the speech bubble in the dev toolbar.
 - **It runs your own Claude Code.** The session uses your account and loads your settings: `CLAUDE.md`, hooks, MCP servers, plugins and permission rules. If your setup starts every session with its own routine, tell this session to skip it in `instructions`.
 - **Claude acts without asking.** The session runs in Claude Code's [auto mode](https://code.claude.com/docs/en/permission-modes): a classifier reviews tool calls in place of a permission prompt and blocks the ones it judges risky. Claude edits files and runs commands, such as `git status`, without asking you. When Claude does ask for permission, the panel shows the request and its options.
 - **Anyone who can open the dev site can send comments.** Comments reach the dev server over its WebSocket, and Claude acts on them without asking. Don't run `astro dev --host` on a network you don't trust.
-- **Two sessions can edit one file.** If Claude Code also works on the project in a terminal, the two sessions' edits can collide.
+- **Two sessions can edit one file.** If Claude Code also works on the project in a terminal, the two sessions' edits can collide. The panel lists any file that changes while a comment runs as an edit of that comment, whoever changed it.
 - **Screenshots go to Anthropic.** Like the comment text, a screenshot is sent to Claude and stays in the session's history, including Claude Code's transcript on disk. Every later comment in the session carries it as context.
 - **A screenshot is drawn from the page's HTML, not copied from the screen.** Cross-origin iframes, such as video embeds, come out blank, and images from other sites can be missing.
 

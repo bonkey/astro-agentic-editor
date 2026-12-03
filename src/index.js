@@ -41,7 +41,7 @@ export function claudeComments({ instructions, screenshot = 'none' } = {}) {
         // Bundles the panel's screenshot library at startup. For a linked package, Vite would otherwise find it when the panel loads and reload the page.
         updateConfig({ vite: { optimizeDeps: { include: ['astro-claude-comments > modern-screenshot'] } } });
       },
-      'astro:server:setup': async ({ toolbar, logger }) => {
+      'astro:server:setup': async ({ server, toolbar, logger }) => {
         // Astro re-imports only the config file on a restart; the query loads the current agent code each time.
         /** @type {typeof import('./agent.js')} */
         const { CommentAgent } = await import(`./agent.js?t=${Date.now()}`);
@@ -54,6 +54,10 @@ export function claudeComments({ instructions, screenshot = 'none' } = {}) {
           onChange: state => toolbar.send('claude-comments:state', state),
         });
         store.claudeCommentsAgent = current;
+        // The dev server's watcher sees every edit, including one Claude makes with a shell command.
+        server.watcher.on('all', (event, path) => {
+          if (event === 'add' || event === 'change' || event === 'unlink') current.fileChanged(path);
+        });
         toolbar.on('claude-comments:hello', () => {
           toolbar.send('claude-comments:config', { screenshot });
           toolbar.send('claude-comments:state', current.state());

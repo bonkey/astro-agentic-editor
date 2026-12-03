@@ -150,3 +150,30 @@ test('a failed comment shows the error, with the adapter output apart from it', 
   assert.equal(agent.comments[0].reply, 'Claude exited');
   assert.deepEqual(agent.comments[0].log, ['line 2', 'line 3', 'line 4', 'line 5', 'line 6']);
 });
+
+test('a file that changes while a comment runs is one of its edits, whichever tool changed it', async () => {
+  const { agent } = stubbedAgent();
+  const ensureSession = agent.ensureSession;
+  agent.ensureSession = async () => {
+    const sessionId = await ensureSession();
+    /** @type {any} */ (agent.conn).agent.request = async () => {
+      agent.fileChanged('/site/src/pages/index.astro');
+      agent.fileChanged('/site/src/pages/index.astro');
+      agent.fileChanged('/site/.astro/data-store.json');
+      agent.fileChanged('/elsewhere/notes.md');
+      return { stopReason: 'end_turn' };
+    };
+    return sessionId;
+  };
+  agent.add({ comment: 'Fix it.', page, quote: null });
+  await settle(agent);
+  assert.deepEqual(agent.comments[0].files, ['src/pages/index.astro']);
+});
+
+test('a file that changes while no comment runs is not recorded', async () => {
+  const { agent } = stubbedAgent();
+  agent.add({ comment: 'What is this?', page, quote: null });
+  await settle(agent);
+  agent.fileChanged('/site/src/pages/index.astro');
+  assert.deepEqual(agent.comments[0].files, []);
+});

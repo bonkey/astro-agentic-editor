@@ -1,0 +1,54 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { DOCK_EDGE, SEEN_AFTER, clampPosition, dockSide, needsReviewer, readOnClose } from '../src/panel.js';
+
+/** @param {number} id @param {string} status @param {string[]} [files] */
+const comment = (id, status, files = []) => ({ id, status, files });
+
+test('a failure, an answer and a question back need the reviewer; an edit, a cancel and running work do not', () => {
+  const read = new Set();
+  assert.equal(needsReviewer(comment(1, 'failed'), read), true);
+  assert.equal(needsReviewer(comment(2, 'done'), read), true);
+  assert.equal(needsReviewer(comment(3, 'done', ['src/pages/index.astro']), read), false);
+  assert.equal(needsReviewer(comment(4, 'cancelled'), read), false);
+  assert.equal(needsReviewer(comment(5, 'working'), read), false);
+  assert.equal(needsReviewer(comment(6, 'queued'), read), false);
+});
+
+test('a comment the reviewer has read needs nothing more', () => {
+  assert.equal(needsReviewer(comment(1, 'failed'), new Set([1])), false);
+  assert.equal(needsReviewer(comment(2, 'done'), new Set([2])), false);
+});
+
+test('closing by hand marks every finished comment read', () => {
+  const comments = [comment(1, 'done'), comment(2, 'failed'), comment(3, 'cancelled'), comment(4, 'working'), comment(5, 'queued')];
+  assert.deepEqual(readOnClose(comments, new Map(), null), [1, 2, 3]);
+});
+
+test('closing after Send leaves unread a reply that was not on screen long enough', () => {
+  const sentAt = 100_000;
+  const comments = [comment(1, 'done'), comment(2, 'done'), comment(3, 'failed'), comment(4, 'working')];
+  const shownAt = new Map([[1, sentAt - SEEN_AFTER], [2, sentAt - SEEN_AFTER + 1], [4, sentAt - 60_000]]);
+  // 1 was on screen long enough, 2 arrived just before Send, and 3 was never on screen.
+  assert.deepEqual(readOnClose(comments, shownAt, sentAt), [1]);
+});
+
+test('the pointer docks the panel at the left or right edge of the window', () => {
+  assert.equal(dockSide(0, 1280), 'left');
+  assert.equal(dockSide(DOCK_EDGE, 1280), 'left');
+  assert.equal(dockSide(DOCK_EDGE + 1, 1280), null);
+  assert.equal(dockSide(640, 1280), null);
+  assert.equal(dockSide(1280 - DOCK_EDGE - 1, 1280), null);
+  assert.equal(dockSide(1280 - DOCK_EDGE, 1280), 'right');
+  assert.equal(dockSide(1279, 1280), 'right');
+});
+
+test('a panel position stays inside the window', () => {
+  const panel = { width: 460, height: 300 };
+  const view = { width: 1280, height: 800 };
+  assert.deepEqual(clampPosition({ left: 100, top: 50 }, panel, view), { left: 100, top: 50 });
+  assert.deepEqual(clampPosition({ left: -40, top: -10 }, panel, view), { left: 0, top: 0 });
+  assert.deepEqual(clampPosition({ left: 1200, top: 700 }, panel, view), { left: 820, top: 500 });
+  // A panel larger than the window keeps its top-left corner in view.
+  assert.deepEqual(clampPosition({ left: 50, top: 50 }, { width: 460, height: 900 }, view), { left: 50, top: 0 });
+});

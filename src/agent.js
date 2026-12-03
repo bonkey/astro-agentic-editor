@@ -9,7 +9,7 @@ import * as acp from '@agentclientprotocol/sdk';
  * @typedef {{ data: string, mimeType: string, label: string }} Screenshot
  * @typedef {{ comment: string, page: PageInfo, quote: Quote | null, screenshots?: Screenshot[] }} NewComment
  * @typedef {'queued' | 'working' | 'done' | 'failed' | 'cancelled'} Status
- * @typedef {{ id: number, comment: string, path: string, quote: string, status: Status, activity: string, reply: string, files: string[] }} CommentState
+ * @typedef {{ id: number, comment: string, path: string, quote: string, status: Status, activity: string, reply: string, files: string[], log: string[] }} CommentState
  * @typedef {{ id: number, title: string, options: { optionId: string, name: string, kind: string }[] }} PermissionState
  * @typedef {{ session: 'off' | 'starting' | 'ready', comments: CommentState[], permission: PermissionState | null }} PanelState
  */
@@ -141,6 +141,7 @@ export class CommentAgent {
       activity: '',
       reply: '',
       files: [],
+      log: [],
     });
     this.emit();
     void this.pump();
@@ -191,7 +192,9 @@ export class CommentAgent {
       next.status = result.stopReason === 'cancelled' ? 'cancelled' : 'done';
     } catch (error) {
       next.status = 'failed';
-      next.reply = [error instanceof Error ? error.message : String(error), ...this.stderrTail.slice(-5)].join('\n');
+      next.reply = error instanceof Error ? error.message : String(error);
+      // The adapter's last output, which the panel shows only with its details.
+      next.log = this.stderrTail.slice(-5);
     }
     next.activity = '';
     this.current = null;

@@ -1,0 +1,59 @@
+// @ts-check
+/**
+ * The panel's decisions that need no DOM: which comments call the reviewer back, which ones count as read, and where the panel goes.
+ * @typedef {{ id: number, status: string, files: string[] }} Comment
+ */
+
+/** How close to the left or right edge of the window, in CSS pixels, the pointer docks the panel. */
+export const DOCK_EDGE = 24;
+/** How long, in milliseconds, a finished comment must have been on screen for Send's closing of the panel to count it as read. */
+export const SEEN_AFTER = 2000;
+
+/** @param {Comment} c */
+export const isFinished = c => c.status !== 'queued' && c.status !== 'working';
+
+/**
+ * Whether an unread comment needs the reviewer: it failed, or it finished without an edit, as an answer or a question back.
+ * The reloaded page shows the result of a comment that edited files.
+ * @param {Comment} c
+ * @param {Set<number>} read
+ */
+export const needsReviewer = (c, read) => !read.has(c.id) && (c.status === 'failed' || (c.status === 'done' && c.files.length === 0));
+
+/**
+ * The ids of the finished comments that closing the panel marks as read.
+ * Closing by hand marks them all. Closing after Send skips a comment that was on screen for less than `SEEN_AFTER`.
+ * @param {Comment[]} comments
+ * @param {Map<number, number>} shownAt when each finished comment was first on screen in the open panel
+ * @param {number | null} sentAt when Send closed the panel, or null for a close by hand
+ */
+export function readOnClose(comments, shownAt, sentAt) {
+  return comments
+    .filter(c => isFinished(c) && (sentAt === null || sentAt - (shownAt.get(c.id) ?? sentAt) >= SEEN_AFTER))
+    .map(c => c.id);
+}
+
+/**
+ * The side the panel docks to when the pointer drops it at `x`, or null.
+ * @param {number} x
+ * @param {number} width the window's width
+ * @returns {'left' | 'right' | null}
+ */
+export function dockSide(x, width) {
+  if (x <= DOCK_EDGE) return 'left';
+  if (x >= width - DOCK_EDGE) return 'right';
+  return null;
+}
+
+/**
+ * A free panel's position, moved inside the window. A panel larger than the window keeps its top-left corner in view.
+ * @param {{ left: number, top: number }} position
+ * @param {{ width: number, height: number }} panel
+ * @param {{ width: number, height: number }} view
+ */
+export function clampPosition({ left, top }, panel, view) {
+  return {
+    left: Math.max(0, Math.min(left, view.width - panel.width)),
+    top: Math.max(0, Math.min(top, view.height - panel.height)),
+  };
+}

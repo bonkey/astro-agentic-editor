@@ -1,5 +1,6 @@
 import { defineToolbarApp } from 'astro/toolbar';
 import { domToCanvas } from 'modern-screenshot';
+import { clampPosition, dockSide, isFinished, needsReviewer, readOnClose } from './panel.js';
 
 type Quote = { text: string; context: string; heading: string; source: string };
 type Screenshot = { data: string; mimeType: string; label: string };
@@ -12,6 +13,7 @@ type CommentState = {
   activity: string;
   reply: string;
   files: string[];
+  log: string[];
 };
 type PanelState = {
   session: 'off' | 'starting' | 'ready';
@@ -19,12 +21,16 @@ type PanelState = {
   permission: { id: number; title: string; options: { optionId: string; name: string; kind: string }[] } | null;
 };
 type Draft = { comment: string; quote: Quote | null };
+/** Docked to a side of the window, at a position the reviewer dragged it to, or, when null, at the toolbar's placement. */
+type Layout = { dock: 'left' | 'right' } | { left: number; top: number } | null;
 
 const HIGHLIGHT = 'claude-comment-quote';
 const OPEN_KEY = 'claude-comments:open';
 const READ_KEY = 'claude-comments:read';
 const SHOW_FINISHED_KEY = 'claude-comments:show-finished';
 const SCREENSHOT_KEY = 'claude-comments:screenshot';
+const LAYOUT_KEY = 'claude-comments:layout';
+const DETAILS_KEY = 'claude-comments:details';
 const draftKey = () => `claude-comments:draft:${location.pathname}`;
 /** Whole-page screenshots stop after this many viewport-height slices. */
 const MAX_SLICES = 4;
@@ -142,22 +148,42 @@ function readDraft(): Draft {
   }
 }
 
-const isFinished = (c: CommentState) => c.status !== 'queued' && c.status !== 'working';
-
-/** Ids of the finished comments that were in the list when the panel last closed. */
+/** Ids of the finished comments that were in the list when the panel last closed, in any tab of the site. */
 function readIds(): Set<number> {
   try {
-    return new Set(JSON.parse(sessionStorage.getItem(READ_KEY) ?? '[]'));
+    return new Set(JSON.parse(localStorage.getItem(READ_KEY) ?? '[]'));
   } catch {
     return new Set();
   }
 }
 
+function readLayout(): Layout {
+  try {
+    const value = JSON.parse(localStorage.getItem(LAYOUT_KEY) ?? 'null');
+    if (value?.dock === 'left' || value?.dock === 'right') return { dock: value.dock };
+    if (Number.isFinite(value?.left) && Number.isFinite(value?.top)) return { left: value.left, top: value.top };
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 const STYLE = `
   :host astro-dev-toolbar-window { width: min(460px, calc(100vw - 32px)); max-height: min(640px, calc(100vh - 100px)); padding: 16px; gap: 10px; }
+  /* A moved or docked panel replaces each offset and the transform of the toolbar's placement. */
+  :host astro-dev-toolbar-window[data-free] { left: var(--left); top: var(--top); right: auto; bottom: auto; transform: none; }
+  :host astro-dev-toolbar-window[data-dock] { top: 0; bottom: 0; width: min(460px, 100vw); max-height: none; border-radius: 0; transform: none; }
+  :host astro-dev-toolbar-window[data-dock="left"] { left: 0; right: auto; }
+  :host astro-dev-toolbar-window[data-dock="right"] { left: auto; right: 0; }
+  /* The toolbar stays above a docked panel, so the panel's content ends above it when they share a side. */
+  :host astro-dev-toolbar-window[data-dock="left"]:not([placement="bottom-right"]),
+  :host astro-dev-toolbar-window[data-dock="right"]:not([placement="bottom-left"]) { padding-bottom: 72px; }
+  .dock-preview { position: fixed; top: 0; bottom: 0; width: min(460px, 100vw); box-sizing: border-box; border: 2px dashed #8a63d2; background: rgba(138, 99, 210, .15); z-index: 1000000000; pointer-events: none; }
+  .dock-preview[data-side="left"] { left: 0; }
+  .dock-preview[data-side="right"] { right: 0; }
   /* The boxes below set their own display, which would otherwise override the hidden attribute. */
   [hidden] { display: none !important; }
-  header { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+  header { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; cursor: move; user-select: none; touch-action: none; }
   h2 { margin: 0; font-size: 15px; color: #fff; }
   .session { font-size: 12px; color: #9a9ca5; }
   .quote { display: flex; gap: 8px; align-items: flex-start; border-left: 3px solid #facc15; padding: 4px 8px; background: #1b1e24; border-radius: 4px; font-size: 13px; }
@@ -185,6 +211,7 @@ const STYLE = `
   .failed .badge { background: #b91c1c; }
   .quoted { color: #9a9ca5; font-style: italic; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   .activity { color: #c4b5fd; font-size: 12px; }
+  .log { font: 11px ui-monospace, monospace; color: #9a9ca5; }
   .reply { color: #e5e7eb; }
   .files { font: 11px ui-monospace, monospace; color: #86efac; }
 `;
@@ -200,8 +227,14 @@ export default defineToolbarApp({
     let quotedRange: Range | null = null;
     let state: PanelState = { session: 'off', comments: [], permission: null };
     const seen = new Map<number, CommentState['status']>();
-    const read = readIds();
+    let read = readIds();
     let showFinished = sessionStorage.getItem(SHOW_FINISHED_KEY) === '1';
+    let details = localStorage.getItem(DETAILS_KEY) === '1';
+    let layout = readLayout();
+    /** When each finished comment was first on screen in the open panel. */
+    const shownAt = new Map<number, number>();
+    /** When Send closed the panel, until the close is handled. */
+    let sentAt: number | null = null;
 
     // The quoted range stays marked on the page while the textarea has focus.
     const pageStyle = document.createElement('style');
@@ -219,7 +252,7 @@ export default defineToolbarApp({
     if (placement) win.setAttribute('placement', placement);
     app.onToolbarPlacementUpdated(({ placement }) => win.setAttribute('placement', placement));
     win.innerHTML = `
-      <header><h2>Comment to Claude</h2><span class="session"></span></header>
+      <header><h2>Comment to Claude</h2><span><span class="session"></span> <button class="link details"></button></span></header>
       <div class="permission" hidden></div>
       <div class="quote" hidden><p></p><button class="x" title="Comment on the whole page instead">×</button></div>
       <p class="scope"></p>
@@ -228,7 +261,11 @@ export default defineToolbarApp({
       <ol></ol>`;
     const style = document.createElement('style');
     style.textContent = STYLE;
-    canvas.append(style, win);
+    // Shows where the panel docks while it is dragged to an edge of the window.
+    const preview = document.createElement('div');
+    preview.className = 'dock-preview';
+    preview.hidden = true;
+    canvas.append(style, win, preview);
 
     const $ = <T extends Element>(selector: string) => win.querySelector(selector) as T;
     const textarea = $<HTMLTextAreaElement>('textarea');
@@ -240,9 +277,64 @@ export default defineToolbarApp({
     const showFinishedButton = $<HTMLButtonElement>('.show-finished');
     const sendButton = $<HTMLButtonElement>('.send');
     const screenshotMode = $<HTMLSelectElement>('select.screenshot');
+    const header = $<HTMLElement>('header');
+    const detailsButton = $<HTMLButtonElement>('.details');
     textarea.value = draft.comment;
     // The choice lasts for the browser tab; until the reviewer makes one, the integration's option sets it.
     screenshotMode.value = sessionStorage.getItem(SCREENSHOT_KEY) ?? 'none';
+
+    const docked = () => !!layout && 'dock' in layout;
+    const applyLayout = () => {
+      win.toggleAttribute('data-free', !!layout && 'left' in layout);
+      if (layout && 'dock' in layout) win.dataset.dock = layout.dock;
+      else delete win.dataset.dock;
+      if (!layout || !('left' in layout)) return;
+      // A closed panel measures 0 × 0, so the resize observer places it again when it opens.
+      const { left, top } = clampPosition(layout, { width: win.offsetWidth, height: win.offsetHeight }, { width: innerWidth, height: innerHeight });
+      win.style.setProperty('--left', `${left}px`);
+      win.style.setProperty('--top', `${top}px`);
+    };
+    applyLayout();
+    // The panel's size changes when it opens and as comments come and go.
+    new ResizeObserver(applyLayout).observe(win);
+    window.addEventListener('resize', applyLayout);
+
+    // The header moves the panel. Dropping it with the pointer at the left or right edge of the window docks it there.
+    let drag: { pointerId: number; x: number; y: number; dx: number; dy: number; moved: boolean } | null = null;
+    header.addEventListener('pointerdown', event => {
+      if (event.button !== 0 || (event.target as Element).closest('button')) return;
+      // Keeps the drag from selecting page text, which would replace the quote.
+      event.preventDefault();
+      const box = win.getBoundingClientRect();
+      drag = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, dx: event.clientX - box.left, dy: event.clientY - box.top, moved: false };
+      header.setPointerCapture(event.pointerId);
+    });
+    header.addEventListener('pointermove', event => {
+      if (!drag || drag.pointerId !== event.pointerId) return;
+      if (!drag.moved && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 4) return;
+      drag.moved = true;
+      // A docked panel undocks as soon as it moves.
+      layout = { left: event.clientX - drag.dx, top: event.clientY - drag.dy };
+      applyLayout();
+      const side = dockSide(event.clientX, innerWidth);
+      preview.hidden = !side;
+      if (side) preview.dataset.side = side;
+    });
+    const endDrag = (event: PointerEvent) => {
+      if (!drag || drag.pointerId !== event.pointerId) return;
+      const { moved } = drag;
+      drag = null;
+      preview.hidden = true;
+      if (!moved) return;
+      const side = event.type === 'pointerup' ? dockSide(event.clientX, innerWidth) : null;
+      // A free panel keeps the position it shows, which is inside the window.
+      const box = win.getBoundingClientRect();
+      layout = side ? { dock: side } : { left: Math.round(box.left), top: Math.round(box.top) };
+      applyLayout();
+      localStorage.setItem(LAYOUT_KEY, JSON.stringify(layout));
+    };
+    header.addEventListener('pointerup', endDrag);
+    header.addEventListener('pointercancel', endDrag);
 
     const saveDraft = () => {
       if (textarea.value || quote) sessionStorage.setItem(draftKey(), JSON.stringify({ comment: textarea.value, quote }));
@@ -278,6 +370,8 @@ export default defineToolbarApp({
     };
 
     const renderState = () => {
+      sessionLine.hidden = !details;
+      detailsButton.textContent = details ? 'Hide details' : 'Show details';
       sessionLine.textContent = {
         off: 'Claude starts with the first comment',
         starting: 'Starting Claude…',
@@ -293,8 +387,9 @@ export default defineToolbarApp({
         : '';
 
       showFinishedButton.textContent = showFinished ? 'Hide finished' : 'Show finished';
-      list.innerHTML = state.comments
-        .filter(c => showFinished || !isFinished(c) || !read.has(c.id))
+      const listed = state.comments.filter(c => showFinished || !isFinished(c) || !read.has(c.id));
+      if (open) for (const c of listed) if (isFinished(c) && !shownAt.has(c.id)) shownAt.set(c.id, Date.now());
+      list.innerHTML = listed
         .reverse()
         .map(c => `
           <li class="${c.status}">
@@ -303,8 +398,9 @@ export default defineToolbarApp({
             }</div>
             ${c.quote ? `<p class="quoted">“${escape(c.quote)}”</p>` : ''}
             <p>${escape(c.comment)}</p>
-            ${c.status === 'working' && c.activity ? `<p class="activity">${escape(c.activity)}</p>` : ''}
+            ${details && c.status === 'working' && c.activity ? `<p class="activity">${escape(c.activity)}</p>` : ''}
             ${c.reply ? `<p class="reply">${escape(c.reply.trim())}</p>` : ''}
+            ${details && c.log?.length ? `<p class="log">${c.log.map(escape).join('<br>')}</p>` : ''}
             ${c.files.length ? `<p class="files">${c.files.map(escape).join('<br>')}</p>` : ''}
           </li>`)
         .join('');
@@ -338,6 +434,11 @@ export default defineToolbarApp({
       });
       textarea.value = '';
       dropQuote();
+      // A floating panel gets out of the way until Claude needs the reviewer. It stays while a permission request waits.
+      if (!docked() && !state.permission) {
+        sentAt = Date.now();
+        app.toggleState({ state: false });
+      }
     };
 
     textarea.addEventListener('input', saveDraft);
@@ -355,6 +456,12 @@ export default defineToolbarApp({
       showFinished = !showFinished;
       if (showFinished) sessionStorage.setItem(SHOW_FINISHED_KEY, '1');
       else sessionStorage.removeItem(SHOW_FINISHED_KEY);
+      renderState();
+    });
+    detailsButton.addEventListener('click', () => {
+      details = !details;
+      if (details) localStorage.setItem(DETAILS_KEY, '1');
+      else localStorage.removeItem(DETAILS_KEY);
       renderState();
     });
     $<HTMLButtonElement>('.x').addEventListener('click', dropQuote);
@@ -381,16 +488,25 @@ export default defineToolbarApp({
         if (!restoring && !setQuoteFromSelection()) dropQuote();
         restoring = false;
         renderQuote();
+        renderState();
         textarea.focus();
       } else {
         sessionStorage.removeItem(OPEN_KEY);
         highlight(null);
-        // Closing marks the finished comments as read. A reload does not close the panel,
-        // so a reply that arrives around Claude's edit stays in the list.
-        for (const c of state.comments) if (isFinished(c)) read.add(c.id);
-        sessionStorage.setItem(READ_KEY, JSON.stringify([...read]));
+        // Closing marks the finished comments as read, except a reply that arrived too briefly before Send closed the panel.
+        // A reload does not close the panel, so a reply that arrives around Claude's edit stays in the list.
+        for (const id of readOnClose(state.comments, shownAt, sentAt)) read.add(id);
+        localStorage.setItem(READ_KEY, JSON.stringify([...read]));
+        sentAt = null;
+        shownAt.clear();
         renderState();
       }
+    });
+    // Another tab of the site can mark comments as read.
+    window.addEventListener('storage', event => {
+      if (event.key !== READ_KEY) return;
+      read = readIds();
+      renderState();
     });
 
     server.on<{ screenshot: string }>('claude-comments:config', ({ screenshot }) => {
@@ -408,18 +524,25 @@ export default defineToolbarApp({
         seen.set(c.id, c.status);
       }
       if (!open && next.permission && !state.permission) app.toggleNotification({ state: true, level: 'warning' });
+      const asks = next.permission !== null && next.permission.id !== state.permission?.id;
       // A restarted dev server numbers its comments from 1 again, so a read id must still name a finished comment.
       for (const id of read) if (!next.comments.some(c => c.id === id && isFinished(c))) read.delete(id);
-      sessionStorage.setItem(READ_KEY, JSON.stringify([...read]));
+      localStorage.setItem(READ_KEY, JSON.stringify([...read]));
       state = next;
       renderState();
+      // The panel opens, keeping the draft, when Claude waits for a permission answer or a comment ends with no edit for the page to show.
+      if (!open && (asks || next.comments.some(c => needsReviewer(c, read)))) {
+        restoring = true;
+        app.toggleState({ state: true });
+      }
     });
     server.send('claude-comments:hello', {});
 
     renderQuote();
     renderState();
-    // An edit reloads the page; reopen the panel when it was open before the reload, keeping the draft.
-    if (sessionStorage.getItem(OPEN_KEY)) {
+    // An edit reloads the page. A docked panel that was open opens again, keeping the draft.
+    // A floating one opens again only when Claude needs the reviewer.
+    if (sessionStorage.getItem(OPEN_KEY) && docked()) {
       restoring = true;
       setTimeout(() => app.toggleState({ state: true }));
     }

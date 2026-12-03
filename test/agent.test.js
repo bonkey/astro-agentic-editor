@@ -134,3 +134,19 @@ test('at most four screenshots are sent', async () => {
   await settle(agent);
   assert.deepEqual(prompts[0].slice(0, -1).map((/** @type {any} */ b) => b.data), ['D1', 'D2', 'D3', 'D4']);
 });
+
+test('a failed comment shows the error, with the adapter output apart from it', async () => {
+  const { agent } = stubbedAgent();
+  const ensureSession = agent.ensureSession;
+  agent.ensureSession = async () => {
+    const sessionId = await ensureSession();
+    /** @type {any} */ (agent.conn).agent.request = async () => { throw new Error('Claude exited'); };
+    return sessionId;
+  };
+  agent.stderrTail = ['line 1', 'line 2', 'line 3', 'line 4', 'line 5', 'line 6'];
+  agent.add({ comment: 'Fix it.', page, quote: null });
+  await settle(agent);
+  assert.equal(agent.comments[0].status, 'failed');
+  assert.equal(agent.comments[0].reply, 'Claude exited');
+  assert.deepEqual(agent.comments[0].log, ['line 2', 'line 3', 'line 4', 'line 5', 'line 6']);
+});

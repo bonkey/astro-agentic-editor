@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -239,19 +239,26 @@ test('a file that changes while no comment runs is not recorded', async () => {
  */
 const FAKE_ADAPTER = `
 import { createInterface } from 'node:readline';
+import { appendFileSync } from 'node:fs';
+const options = process.env.FAKE_ACP_OPTIONS ? JSON.parse(process.env.FAKE_ACP_OPTIONS) : null;
 const results = {
   initialize: { protocolVersion: 1, agentCapabilities: {}, authMethods: [] },
-  'session/new': { sessionId: 'fake-session' },
+  'session/new': { sessionId: 'fake-session', configOptions: options ?? [] },
   'session/prompt': { stopReason: 'end_turn' },
 };
 const send = message => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\\n');
 createInterface({ input: process.stdin }).on('line', line => {
-  const { id, method } = JSON.parse(line);
+  const { id, method, params } = JSON.parse(line);
   if (id === undefined) return;
   console.error('got ' + method);
+  if (process.env.FAKE_ACP_LOG) appendFileSync(process.env.FAKE_ACP_LOG, JSON.stringify({ method, params }) + '\\n');
   if (method === process.env.FAKE_ACP_EXIT) process.exit(1);
   if (method === process.env.FAKE_ACP_FAIL) send({ id, error: process.env.FAKE_ACP_ERROR ? JSON.parse(process.env.FAKE_ACP_ERROR) : { code: -32603, message: method + ' failed' } });
-  else send({ id, result: results[method] ?? {} });
+  else if (method === 'session/set_config_option') {
+    const option = options?.find(o => o.id === params.configId);
+    if (option) option.currentValue = params.value;
+    send({ id, result: { configOptions: options ?? [] } });
+  } else send({ id, result: results[method] ?? {} });
 });
 `;
 const fakeDir = mkdtempSync(join(tmpdir(), 'astro-claude-comments-'));
@@ -286,19 +293,25 @@ function adapterAgent(t, env = {}) {
       child = value;
     },
   });
-  const saved = Object.fromEntries(['FAKE_ACP_FAIL', 'FAKE_ACP_EXIT', 'FAKE_ACP_ERROR'].map(k => [k, process.env[k]]));
-  setEnv(env);
+  const logFile = join(fakeDir, `log-${children.length}-${Math.random().toString(36).slice(2)}.jsonl`);
+  writeFileSync(logFile, '');
+  const saved = Object.fromEntries(ENV_KEYS.map(k => [k, process.env[k]]));
+  setEnv({ FAKE_ACP_LOG: logFile, ...env });
   t.after(() => {
     agent.dispose();
     for (const c of children) c.kill();
     setEnv(saved);
   });
-  return { agent, states, warnings, children };
+  /** Every request the fake adapter received, in order. */
+  const log = () => readFileSync(logFile, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
+  return { agent, states, warnings, children, log };
 }
+
+const ENV_KEYS = ['FAKE_ACP_FAIL', 'FAKE_ACP_EXIT', 'FAKE_ACP_ERROR', 'FAKE_ACP_LOG', 'FAKE_ACP_OPTIONS', 'OPENCODE_EXECUTABLE'];
 
 /** @param {Record<string, string | undefined>} env */
 function setEnv(env) {
-  for (const key of ['FAKE_ACP_FAIL', 'FAKE_ACP_EXIT', 'FAKE_ACP_ERROR']) {
+  for (const key of ENV_KEYS) {
     if (env[key] === undefined) delete process.env[key];
     else process.env[key] = env[key];
   }
@@ -393,4 +406,115 @@ test('an adapter that exits during the start fails the comment, logs its exit an
   assert.ok(await exits(children[0]));
   assert.equal(states.at(-1)?.session, 'off');
   assert.match(warnings.join('\n'), /^Claude exited with code 1:/);
+});
+
+/** ACP config options from both adapters: only the model and the thought level belong in the panel. */
+const OPTIONS = [
+  { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'opus', options: [{ value: 'opus', name: 'Opus 5.5' }, { value: 'sonnet', name: 'Sonnet 5.5' }] },
+  { id: 'effort', name: 'Effort', category: 'thought_level', type: 'select', currentValue: 'medium', options: [{ value: 'low', name: 'Low' }, { value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }] },
+  { id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'build', options: [{ value: 'build', name: 'Build' }] },
+];
+
+/** Waits until `check` is true. */
+async function waitFor(check) {
+  while (!check()) await new Promise(resolve => setTimeout(resolve, 1));
+}
+
+test('OpenCode runs `opencode acp`, carries the system prompt in the prompt and skips Claude auto mode', async t => {
+  const { agent, log } = adapterAgent(t);
+  agent.setAgent('opencode');
+  /** @type {any} */ (agent).adapterProcess = () => ({ command: process.execPath, args: [fakeAdapter], env: process.env });
+  agent.add({ comment: 'Say hello.', page, quote: null });
+  await settle(agent);
+  assert.equal(agent.comments[0].status, 'done');
+  const calls = log();
+  assert.deepEqual(calls.map(c => c.method), ['initialize', 'session/new', 'session/prompt']);
+  assert.equal(calls.find(c => c.method === 'session/new').params._meta, undefined);
+  const prompt = calls.find(c => c.method === 'session/prompt').params.prompt;
+  assert.deepEqual(prompt[0], { type: 'text', text: agent.systemPrompt, annotations: { audience: ['assistant'] } });
+  assert.match(prompt[1].text, /Comment:\n"""\nSay hello\./);
+});
+
+test('the OpenCode backend runs `opencode acp`', t => {
+  const { agent } = adapterAgent(t, { OPENCODE_EXECUTABLE: '/usr/bin/opencode' });
+  agent.setAgent('opencode');
+  assert.deepEqual(agent.adapterProcess(), { command: '/usr/bin/opencode', args: ['acp'], env: process.env });
+});
+
+test('model and reasoning options from the agent reach the panel state', async t => {
+  const { agent } = adapterAgent(t, { FAKE_ACP_OPTIONS: JSON.stringify(OPTIONS) });
+  agent.add({ comment: 'Fix it.', page, quote: null });
+  await settle(agent);
+  assert.deepEqual(agent.state().options, [
+    { id: 'model', name: 'Model', category: 'model', value: 'opus', options: OPTIONS[0].options },
+    { id: 'effort', name: 'Effort', category: 'thought_level', value: 'medium', options: OPTIONS[1].options },
+  ]);
+  agent.onUpdate({ sessionId: 'fake-session', update: { sessionUpdate: 'config_option_update', configOptions: [{ ...OPTIONS[1], currentValue: 'high' }] } });
+  assert.equal(agent.state().options.find(o => o.id === 'effort')?.value, 'high');
+});
+
+test('saved model and reasoning are applied before the first prompt, in that order', async t => {
+  const { agent, log, states } = adapterAgent(t, { FAKE_ACP_OPTIONS: JSON.stringify(OPTIONS) });
+  agent.rememberConfigs([{ configId: 'effort', value: 'high' }, { configId: 'model', value: 'sonnet' }]);
+  agent.add({ comment: 'Fix it.', page, quote: null, config: [{ configId: 'model', value: 'sonnet' }, { configId: 'effort', value: 'high' }] });
+  await settle(agent);
+  const calls = log();
+  assert.deepEqual(calls.filter(c => c.method === 'session/set_config_option').map(c => c.params), [
+    { sessionId: 'fake-session', configId: 'model', value: 'sonnet' },
+    { sessionId: 'fake-session', configId: 'effort', value: 'high' },
+  ]);
+  assert.ok(calls.findIndex(c => c.method === 'session/prompt') > calls.findIndex(c => c.method === 'session/set_config_option'));
+  assert.deepEqual(states.at(-1)?.options.map(o => [o.id, o.value]), [['model', 'sonnet'], ['effort', 'high']]);
+});
+
+test('a model change reaches the running session and updates the panel', async t => {
+  const { agent, log } = adapterAgent(t, { FAKE_ACP_OPTIONS: JSON.stringify(OPTIONS) });
+  agent.add({ comment: 'Fix it.', page, quote: null });
+  await settle(agent);
+  agent.setConfigOption({ configId: 'model', value: 'sonnet' });
+  await waitFor(() => agent.applied.get('model') === 'sonnet');
+  assert.deepEqual(log().filter(c => c.method === 'session/set_config_option').map(c => c.params), [{ sessionId: 'fake-session', configId: 'model', value: 'sonnet' }]);
+  assert.equal(agent.state().options.find(o => o.id === 'model')?.value, 'sonnet');
+});
+
+test('a rejected model choice is dropped and shown in the panel', async t => {
+  const { agent, states } = adapterAgent(t, { FAKE_ACP_OPTIONS: JSON.stringify(OPTIONS), FAKE_ACP_FAIL: 'session/set_config_option' });
+  agent.add({ comment: 'Fix it.', page, quote: null });
+  await settle(agent);
+  agent.setConfigOption({ configId: 'model', value: 'sonnet' });
+  await waitFor(() => !!agent.configError);
+  assert.match(agent.configError, /^model: session\/set_config_option failed/);
+  assert.equal(agent.config.has('model'), false);
+  assert.equal(states.at(-1)?.configError, agent.configError);
+});
+
+test('switching agent stops the session and clears its saved choices', async t => {
+  const { agent, states, children } = adapterAgent(t);
+  agent.rememberConfigs([{ configId: 'model', value: 'sonnet' }]);
+  agent.add({ comment: 'First.', page, quote: null });
+  await settle(agent);
+  assert.equal(states.at(-1)?.agent, 'claude');
+  assert.equal(children.length, 1);
+  agent.setAgent('opencode');
+  assert.equal(states.at(-1)?.agent, 'opencode');
+  assert.equal(states.at(-1)?.session, 'off');
+  assert.deepEqual(states.at(-1)?.options, []);
+  assert.equal(agent.config.size, 0);
+  assert.ok(await exits(children[0]));
+  agent.setAgent('opencode');
+  assert.equal(children.length, 1);
+  /** @type {any} */ (agent).adapterProcess = () => ({ command: process.execPath, args: [fakeAdapter], env: process.env });
+  agent.add({ comment: 'Second.', page, quote: null });
+  await settle(agent);
+  assert.equal(children.length, 2);
+  assert.deepEqual(agent.comments.map(c => c.status), ['done', 'done']);
+});
+
+test('a prepared session and the first comment share one adapter', async t => {
+  const { agent, children } = adapterAgent(t);
+  const prepared = agent.ensureSession();
+  agent.add({ comment: 'Fix it.', page, quote: null });
+  await prepared;
+  await settle(agent);
+  assert.equal(children.length, 1);
 });

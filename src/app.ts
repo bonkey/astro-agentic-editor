@@ -14,8 +14,14 @@ type CommentState = {
   reply: string;
   files: string[];
 };
+type AgentId = 'claude' | 'opencode';
+type ConfigOption = { id: string; name: string; category: string; value: string; options: { value: string; name: string }[] };
+type ConfigChoice = { configId: string; value: string };
 type PanelState = {
+  agent: AgentId;
   session: 'off' | 'starting' | 'ready';
+  options: ConfigOption[];
+  configError: string;
   comments: CommentState[];
   permission: { id: number; title: string; options: { optionId: string; name: string; kind: string }[] } | null;
 };
@@ -30,6 +36,8 @@ const OPEN_KEY = 'claude-comments:open';
 const READ_KEY = 'claude-comments:read';
 const SHOW_FINISHED_KEY = 'claude-comments:show-finished';
 const SCREENSHOT_KEY = 'claude-comments:screenshot';
+const AGENT_KEY = 'claude-comments:agent';
+const configKey = (agent: AgentId) => `claude-comments:config:${agent}`;
 const LAYOUT_KEY = 'claude-comments:layout';
 const SENT_KEY = 'claude-comments:sent';
 const draftKey = () => `claude-comments:draft:${location.pathname}`;
@@ -167,6 +175,28 @@ function readSent(): Sent[] {
   }
 }
 
+/** The ACP agent the reviewer last chose, shared by every tab of the site. */
+function readAgent(): AgentId {
+  return localStorage.getItem(AGENT_KEY) === 'opencode' ? 'opencode' : 'claude';
+}
+
+/** Model and reasoning choices kept for each agent, so switching agents keeps both sets. */
+function readConfig(agent: AgentId): Record<string, string> {
+  try {
+    const value = JSON.parse(localStorage.getItem(configKey(agent)) ?? '{}');
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Saved choices sent to the server on hello and with each comment. */
+function configChoices(agent: AgentId): ConfigChoice[] {
+  return Object.entries(readConfig(agent))
+    .filter((entry): entry is [string, string] => typeof entry[1] === 'string')
+    .map(([configId, value]) => ({ configId, value }));
+}
+
 function readLayout(): Layout {
   try {
     const value = JSON.parse(localStorage.getItem(LAYOUT_KEY) ?? 'null');
@@ -209,6 +239,11 @@ const STYLE = `
   button.link { background: none; border: none; color: #9a9ca5; padding: 0; text-decoration: underline; }
   button.x, button.close { background: none; border: none; color: #9a9ca5; padding: 0 2px; font-size: 14px; line-height: 1; }
   select { font: inherit; font-size: 12px; border-radius: 6px; border: 1px solid #343841; background: #232630; color: #fff; padding: 3px 4px; }
+  .settings { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 10px; }
+  .settings label { display: inline-flex; align-items: center; gap: 4px; }
+  select.model { max-width: 190px; }
+  select.effort { max-width: 92px; }
+  .config-error { margin: 0; color: #fca5a5; font-size: 11px; }
   .screenshot { margin-right: 6px; }
   .permission { border: 1px solid #facc15; border-radius: 6px; padding: 8px; font-size: 13px; display: grid; gap: 6px; }
   .permission div { display: flex; gap: 6px; flex-wrap: wrap; }
@@ -236,7 +271,7 @@ export default defineToolbarApp({
     let restoring = false;
     let capturing = false;
     let quotedRange: Range | null = null;
-    let state: PanelState = { session: 'off', comments: [], permission: null };
+    let state: PanelState = { agent: readAgent(), session: 'off', options: [], configError: '', comments: [], permission: null };
     const seen = new Map<number, CommentState['status']>();
     let read = readIds();
     const sent = readSent();
@@ -264,11 +299,17 @@ export default defineToolbarApp({
     win.setAttribute('placement', toolbarPlacement(localStorage.getItem('astro:dev-toolbar:settings'), configured));
     app.onToolbarPlacementUpdated(({ placement }) => win.setAttribute('placement', placement));
     win.innerHTML = `
-      <header><h2>Comment to Claude</h2><span><span class="session"></span>&nbsp;<button class="close" title="Close" aria-label="Close">×</button></span></header>
+      <header><h2 class="title"></h2><span><span class="session"></span>&nbsp;<button class="close" title="Close" aria-label="Close">×</button></span></header>
       <div class="permission" hidden></div>
       <div class="quote" hidden><p></p><button class="x" title="Comment on the whole page instead">×</button></div>
       <p class="scope"></p>
       <textarea placeholder="Select text on the page to comment on it, or write about the whole page."></textarea>
+      <div class="settings">
+        <label>Agent <select class="agent" title="ACP agent"><option value="claude">Claude</option><option value="opencode">OpenCode</option></select></label>
+        <label>Model <select class="model" title="Model for the next comment"></select></label>
+        <label>Reasoning <select class="effort" title="Reasoning level"></select></label>
+      </div>
+      <p class="config-error" hidden></p>
       <div class="row"><span><select class="screenshot" title="Screenshot to attach"><option value="none">No screenshot</option><option value="viewport">Visible area</option><option value="page">Whole page</option></select> cmd-return to send</span><span><button class="link show-finished"></button> <button class="primary send">Send</button></span></div>
       <ol></ol>`;
     const style = document.createElement('style');
@@ -289,6 +330,11 @@ export default defineToolbarApp({
     const showFinishedButton = $<HTMLButtonElement>('.show-finished');
     const sendButton = $<HTMLButtonElement>('.send');
     const screenshotMode = $<HTMLSelectElement>('select.screenshot');
+    const title = $<HTMLHeadingElement>('h2.title');
+    const agentMode = $<HTMLSelectElement>('select.agent');
+    const modelMode = $<HTMLSelectElement>('select.model');
+    const effortMode = $<HTMLSelectElement>('select.effort');
+    const configError = $<HTMLParagraphElement>('.config-error');
     const header = $<HTMLElement>('header');
     textarea.value = draft.comment;
     // The choice lasts for the browser tab; until the reviewer makes one, the integration's option sets it.
@@ -388,12 +434,49 @@ export default defineToolbarApp({
       renderState();
     };
 
-    const renderState = () => {
+    /** The option lists last drawn in each menu, so a comment's state updates do not close an open menu. */
+    const drawnOptions = new Map<HTMLSelectElement, string>();
+    /** @param {HTMLSelectElement} select @param {ConfigOption | undefined} option @param {string} placeholder @param {boolean} force */
+    const fillOptions = (select, option, placeholder, force) => {
+      if (!option) {
+        const signature = `none:${placeholder}`;
+        if (drawnOptions.get(select) !== signature) {
+          select.innerHTML = `<option value="">${placeholder}</option>`;
+          select.disabled = true;
+          drawnOptions.set(select, signature);
+        }
+        return;
+      }
+      select.disabled = false;
+      const signature = `${option.id}|${option.value}|${option.options.map(o => `${o.value}\u0000${o.name}`).join('\u0001')}`;
+      if (!force && drawnOptions.get(select) === signature) return;
+      drawnOptions.set(select, signature);
+      select.innerHTML = option.options.map(o => `<option value="${escape(o.value)}">${escape(o.name)}</option>`).join('');
+      const saved = readConfig(state.agent)[option.id];
+      select.value = saved && option.options.some(o => o.value === saved) ? saved : option.value;
+    };
+
+    /** @param {boolean} [force] */
+    const renderConfig = (force = false) => {
+      title.textContent = state.agent === 'claude' ? 'Comment to Claude' : 'Comment to OpenCode';
+      agentMode.value = state.agent;
+      agentMode.disabled = state.comments.some(c => c.status === 'working' || c.status === 'queued');
+      const ready = state.session === 'ready';
+      fillOptions(modelMode, state.options.find(o => o.id === 'model'), ready ? 'No models' : 'Models load when the panel opens', force);
+      fillOptions(effortMode, state.options.find(o => o.category === 'thought_level'), ready ? 'No reasoning levels' : 'Reasoning levels load when the panel opens', force);
+      configError.hidden = !state.configError;
+      configError.textContent = state.configError;
+    };
+
+    /** @param {boolean} [force] */
+    const renderState = (force = false) => {
+      const name = state.agent === 'claude' ? 'Claude' : 'OpenCode';
       sessionLine.textContent = {
-        off: 'Claude starts with the first comment',
-        starting: 'Starting Claude…',
-        ready: 'Claude session ready',
+        off: `${name} starts when the panel opens`,
+        starting: `Starting ${name}…`,
+        ready: `${name} session ready`,
       }[state.session];
+      renderConfig(force);
 
       const permission = state.permission;
       permissionBox.hidden = !permission;
@@ -449,6 +532,7 @@ export default defineToolbarApp({
         quote: sentQuote,
         page: { path: location.pathname, title: document.title, section: sectionInView() },
         screenshots,
+        config: configChoices(state.agent),
       });
       textarea.value = '';
       dropQuote();
@@ -470,6 +554,23 @@ export default defineToolbarApp({
     });
     sendButton.addEventListener('click', () => void send());
     screenshotMode.addEventListener('change', () => sessionStorage.setItem(SCREENSHOT_KEY, screenshotMode.value));
+    agentMode.addEventListener('change', () => {
+      const agent: AgentId = agentMode.value === 'opencode' ? 'opencode' : 'claude';
+      localStorage.setItem(AGENT_KEY, agent);
+      server.send('claude-comments:agent', { agent });
+      server.send('claude-comments:choices', { config: configChoices(agent) });
+      server.send('claude-comments:prepare', {});
+    });
+    /** @param {HTMLSelectElement} select @param {string} configId */
+    const configChanged = (select, configId) => {
+      const agent: AgentId = agentMode.value === 'opencode' ? 'opencode' : 'claude';
+      const saved = readConfig(agent);
+      saved[configId] = select.value;
+      localStorage.setItem(configKey(agent), JSON.stringify(saved));
+      server.send('claude-comments:config-option', { configId, value: select.value });
+    };
+    modelMode.addEventListener('change', () => configChanged(modelMode, 'model'));
+    effortMode.addEventListener('change', () => configChanged(effortMode, 'effort'));
     showFinishedButton.addEventListener('click', () => {
       showFinished = !showFinished;
       if (showFinished) sessionStorage.setItem(SHOW_FINISHED_KEY, '1');
@@ -496,6 +597,8 @@ export default defineToolbarApp({
     app.onToggled(({ state: isOpen }) => {
       open = isOpen;
       if (isOpen) {
+        // Starting here fills the model and reasoning menus before the first comment.
+        server.send('claude-comments:prepare', {});
         sessionStorage.setItem(OPEN_KEY, '1');
         app.toggleNotification({ state: false });
         // Opening the panel quotes the current selection; with none, the comment is about the whole page.
@@ -539,13 +642,21 @@ export default defineToolbarApp({
       }
       if (!open && next.permission && !state.permission) app.toggleNotification({ state: true, level: 'warning' });
       const previous = state;
+      const force = !!next.configError && next.configError !== previous.configError;
+      if (force) {
+        // A choice the agent rejected is not reapplied to a later session.
+        const configId = next.configError.split(':', 1)[0];
+        const saved = readConfig(state.agent);
+        if (configId === 'model' || configId === 'effort') delete saved[configId];
+        localStorage.setItem(configKey(state.agent), JSON.stringify(saved));
+      }
       // A restarted dev server numbers its comments from 1 again, so a read id must still name a finished comment.
       // The ids are saved only when one goes, so this tab never writes its copy over ids that another tab has just added.
       const readCount = read.size;
       for (const id of read) if (!next.comments.some(c => c.id === id && isFinished(c))) read.delete(id);
       if (read.size < readCount) localStorage.setItem(READ_KEY, JSON.stringify([...read]));
       state = next;
-      renderState();
+      renderState(force);
       // The panel opens, keeping the draft, in the tab that sent the comment: when Claude waits for a permission answer
       // or the comment ends with no edit for the page to show.
       if (!open && opensPanel(previous, next, read, sentIds(sent, next.comments))) {
@@ -553,7 +664,7 @@ export default defineToolbarApp({
         app.toggleState({ state: true });
       }
     });
-    server.send('claude-comments:hello', {});
+    server.send('claude-comments:hello', { agent: state.agent, config: configChoices(state.agent) });
 
     renderQuote();
     renderState();

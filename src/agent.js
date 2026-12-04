@@ -7,12 +7,20 @@ import * as acp from '@agentclientprotocol/sdk';
  * @typedef {{ text: string, context: string, heading: string, source: string }} Quote
  * @typedef {{ path: string, title: string, section: string }} PageInfo
  * @typedef {{ data: string, mimeType: string, label: string }} Screenshot
- * @typedef {{ comment: string, page: PageInfo, quote: Quote | null, screenshots?: Screenshot[] }} NewComment
+ * @typedef {{ comment: string, page: PageInfo, quote: Quote | null, screenshots?: Screenshot[], config?: ConfigChoice[] }} NewComment
  * @typedef {'queued' | 'working' | 'done' | 'failed' | 'cancelled'} Status
  * @typedef {{ id: number, comment: string, path: string, quote: string, status: Status, activity: string, reply: string, files: string[] }} CommentState
  * @typedef {{ id: number, title: string, options: { optionId: string, name: string, kind: string }[] }} PermissionState
- * @typedef {{ session: 'off' | 'starting' | 'ready', comments: CommentState[], permission: PermissionState | null }} PanelState
+ * @typedef {'claude' | 'opencode'} AgentId
+ * @typedef {{ id: string, name: string, category: string, value: string, options: { value: string, name: string }[] }} ConfigOption
+ * @typedef {{ configId: string, value: string }} ConfigChoice
+ * @typedef {{ agent: AgentId, session: 'off' | 'starting' | 'ready', options: ConfigOption[], configError: string, comments: CommentState[], permission: PermissionState | null }} PanelState
  */
+
+/** The order matters: a model change can replace the available effort levels. */
+const CONFIG_IDS = ['model', 'effort'];
+/** @type {Record<AgentId, string>} */
+const AGENT_NAMES = { claude: 'Claude', opencode: 'OpenCode' };
 
 const SYSTEM_PROMPT = `You run behind the comment panel of this site's dev server. Each prompt is one comment that the reviewer left on a page of the running site. Apply it to the source files in this repository, then stop.
 
@@ -76,20 +84,40 @@ function failureText(error) {
   return `${message}: ${cause.length > MAX_CAUSE ? `${cause.slice(0, MAX_CAUSE - 1)}…` : cause}`;
 }
 
-function claudeExecutable() {
-  if (process.env.CLAUDE_CODE_EXECUTABLE) return process.env.CLAUDE_CODE_EXECUTABLE;
+/**
+ * @param {string} override the environment variable that names a binary to use
+ * @param {string} command the binary to look for on PATH
+ * @returns {string | undefined}
+ */
+function executable(override, command) {
+  if (process.env[override]) return process.env[override];
   try {
-    return execFileSync('which', ['claude'], { encoding: 'utf8' }).trim() || undefined;
+    return execFileSync('which', [command], { encoding: 'utf8' }).trim() || undefined;
   } catch {
     return undefined;
   }
 }
 
+const claudeExecutable = () => executable('CLAUDE_CODE_EXECUTABLE', 'claude');
+const opencodeExecutable = () => executable('OPENCODE_EXECUTABLE', 'opencode');
+
 /**
- * One Claude Code session over ACP, started on the first comment and kept for the life of the dev server.
+ * One Claude Code or OpenCode session over ACP, started when the panel opens and kept for the life of the dev server.
  * Comments run one at a time, in the order they arrive.
  */
 export class CommentAgent {
+  /** @type {AgentId} */
+  agent = 'claude';
+  /** Models and reasoning levels the running session offers. @type {ConfigOption[]} */
+  configOptions = [];
+  /** Choices saved by the panel, applied when a session starts. @type {Map<string, string>} */
+  config = new Map();
+  /** Values the running session has applied. @type {Map<string, string>} */
+  applied = new Map();
+  configError = '';
+  /** @type {Promise<string> | null} */
+  starting = null;
+  generation = 0;
   /** @type {CommentState[]} */
   comments = [];
   /** Open permission requests, oldest first; the panel shows the first. @type {(PermissionState & { resolve: (optionId: string | null) => void })[]} */
@@ -120,11 +148,12 @@ export class CommentAgent {
   nextPermissionId = 1;
 
   /**
-   * @param {{ root: string, adapter: string, instructions?: string, logger: import('astro').AstroIntegrationLogger, onChange: (state: PanelState) => void }} options
+   * @param {{ root: string, adapter: string, instructions?: string, agent?: AgentId, logger: import('astro').AstroIntegrationLogger, onChange: (state: PanelState) => void }} options
    */
-  constructor({ root, adapter, instructions, logger, onChange }) {
+  constructor({ root, adapter, instructions, agent, logger, onChange }) {
     this.root = root;
     this.adapter = adapter;
+    this.agent = agent === 'opencode' ? 'opencode' : 'claude';
     this.systemPrompt = instructions?.trim() ? `${SYSTEM_PROMPT}\n\n${instructions.trim()}` : SYSTEM_PROMPT;
     this.logger = logger;
     this.onChange = onChange;
@@ -134,17 +163,115 @@ export class CommentAgent {
   state() {
     const first = this.permissions[0];
     const permission = first ? { id: first.id, title: first.title, options: first.options } : null;
-    return { session: this.sessionStatus, comments: this.comments, permission };
+    return { agent: this.agent, session: this.sessionStatus, options: this.configOptions, configError: this.configError, comments: this.comments, permission };
   }
 
   emit() {
     this.onChange(this.state());
   }
 
+  /** @param {AgentId} agent */
+  setAgent(agent) {
+    if ((agent !== 'claude' && agent !== 'opencode') || agent === this.agent) return;
+    this.agent = agent;
+    this.config.clear();
+    this.configOptions = [];
+    this.configError = '';
+    const child = this.child;
+    this.resetSession();
+    child?.kill();
+  }
+
+  /** @returns {{ command: string, args: string[], env: NodeJS.ProcessEnv }} */
+  adapterProcess() {
+    if (this.agent === 'opencode') {
+      const executable = opencodeExecutable();
+      if (!executable) throw new Error('opencode was not found on PATH');
+      return { command: executable, args: ['acp'], env: process.env };
+    }
+    const executable = claudeExecutable();
+    return {
+      command: process.execPath,
+      args: [this.adapter],
+      env: executable ? { ...process.env, CLAUDE_CODE_EXECUTABLE: executable } : process.env,
+    };
+  }
+
+  /** @param {import('@agentclientprotocol/sdk').SessionConfigOption[] | null | undefined} options */
+  updateOptions(options) {
+    this.configOptions = (options ?? [])
+      .filter(option => option.type === 'select' && (option.id === 'model' || option.category === 'thought_level'))
+      .map(option => {
+        const select = /** @type {import('@agentclientprotocol/sdk').SessionConfigSelect} */ (option);
+        return {
+          id: option.id,
+          name: option.name,
+          category: option.category ?? '',
+          value: select.currentValue,
+          options: /** @type {import('@agentclientprotocol/sdk').SessionConfigSelectOptions} */ (select.options)
+            .flatMap(group => 'options' in group ? group.options : [group])
+            .map(value => ({ value: value.value, name: value.name })),
+        };
+      });
+  }
+
+  /** Choices the panel sends on hello and with each comment, in model-then-effort order. @param {ConfigChoice[]} choices */
+  rememberConfigs(choices) {
+    let changed = false;
+    for (const configId of CONFIG_IDS) {
+      const value = choices.find(c => c.configId === configId)?.value;
+      if (typeof value !== 'string') continue;
+      const option = this.configOptions.find(o => o.id === configId);
+      if (option && !option.options.some(v => v.value === value)) continue;
+      if (this.config.get(configId) === value) continue;
+      this.config.set(configId, value);
+      changed = true;
+    }
+    if (!changed) return;
+    this.configError = '';
+    this.emit();
+    if (this.conn && this.sessionId) void this.applyPendingConfig(this.sessionId);
+  }
+
+  /** @param {ConfigChoice} choice */
+  setConfigOption(choice) {
+    this.rememberConfigs([choice]);
+  }
+
+  /** @returns {Promise<void>} */
+  async applyPendingConfig(sessionId) {
+    for (const configId of CONFIG_IDS) {
+      const value = this.config.get(configId);
+      if (value === undefined || this.applied.get(configId) === value) continue;
+      await this.applyConfig({ configId, value }, sessionId);
+    }
+  }
+
+  /** @param {ConfigChoice} choice @param {string} sessionId */
+  async applyConfig({ configId, value }, sessionId) {
+    const conn = this.conn;
+    if (!conn) return;
+    try {
+      const result = await conn.agent.request('session/set_config_option', { sessionId, configId, value });
+      this.updateOptions(result.configOptions);
+      this.applied.set(configId, value);
+      this.configError = '';
+    } catch (error) {
+      // The running session keeps its value; drop the choice the panel sent if it was never applied.
+      const previous = this.applied.get(configId);
+      if (previous === undefined) this.config.delete(configId);
+      else this.config.set(configId, previous);
+      this.configError = `${configId}: ${failureText(error)}`;
+      this.logger.warn(`Could not set ${configId}: ${failureText(error)}`);
+    }
+    this.emit();
+  }
+
   /** @param {NewComment} input */
   add(input) {
     const comment = input.comment?.trim();
     if (!comment) return;
+    if (input.config?.length) this.rememberConfigs(input.config);
     const id = this.nextId++;
     const screenshots = validScreenshots(input.screenshots);
     if (screenshots.length < (input.screenshots?.length ?? 0)) {
@@ -191,22 +318,24 @@ export class CommentAgent {
     if (!next) return;
     this.current = next;
     next.status = 'working';
-    next.activity = 'Starting Claude…';
+    next.activity = `Starting ${AGENT_NAMES[this.agent]}…`;
     this.emit();
     // The comment runs once, so its screenshots are freed whether or not the prompt goes through.
     const images = this.images.get(next.id) ?? [];
     this.images.delete(next.id);
     try {
       const sessionId = await this.ensureSession();
+      await this.applyPendingConfig(sessionId);
       next.activity = '';
       this.replyClosed = false;
       this.emit();
-      // Claude reads images best when they come before the text about them.
       /** @type {import('@agentclientprotocol/sdk').ContentBlock[]} */
-      const prompt = [
-        ...images.map(({ data, mimeType }) => ({ type: /** @type {const} */ ('image'), data, mimeType })),
-        { type: 'text', text: this.prompts.get(next.id) ?? next.comment },
-      ];
+      const prompt = [];
+      // OpenCode puts assistant-only text outside the user's message, which is the closest it gets to a system prompt.
+      if (this.agent === 'opencode') prompt.push({ type: 'text', text: this.systemPrompt, annotations: { audience: ['assistant'] } });
+      // Images come before the text about them.
+      prompt.push(...images.map(({ data, mimeType }) => ({ type: /** @type {const} */ ('image'), data, mimeType })));
+      prompt.push({ type: 'text', text: this.prompts.get(next.id) ?? next.comment });
       const result = await /** @type {import('@agentclientprotocol/sdk').ClientConnection} */ (this.conn).agent.request('session/prompt', { sessionId, prompt });
       next.status = result.stopReason === 'cancelled' ? 'cancelled' : 'done';
     } catch (error) {
@@ -220,14 +349,24 @@ export class CommentAgent {
   }
 
   /** @returns {Promise<string>} */
-  async ensureSession() {
+  ensureSession() {
+    if (this.conn && this.sessionId) return Promise.resolve(this.sessionId);
+    if (this.starting) return this.starting;
+    this.starting = this.startSession().finally(() => { this.starting = null; });
+    return this.starting;
+  }
+
+  /** @returns {Promise<string>} */
+  async startSession() {
     if (this.conn && this.sessionId) return this.sessionId;
+    const generation = this.generation;
+    const name = AGENT_NAMES[this.agent];
     this.sessionStatus = 'starting';
     this.emit();
-    const executable = claudeExecutable();
-    const child = spawn(process.execPath, [this.adapter], {
+    const { command, args, env } = this.adapterProcess();
+    const child = spawn(command, args, {
       cwd: this.root,
-      env: executable ? { ...process.env, CLAUDE_CODE_EXECUTABLE: executable } : process.env,
+      env,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     this.child = child;
@@ -237,7 +376,7 @@ export class CommentAgent {
       this.stderrTail = this.stderrTail.slice(-20);
     });
     child.on('exit', code => {
-      if (code) this.logger.warn(`Claude exited with code ${code}:\n${this.stderrTail.slice(-5).join('\n')}`);
+      if (code) this.logger.warn(`${name} exited with code ${code}:\n${this.stderrTail.slice(-5).join('\n')}`);
       if (this.child !== child) return;
       this.resetSession();
     });
@@ -245,25 +384,34 @@ export class CommentAgent {
     const app = acp.client({ name: 'astro-claude-comments' })
       .onRequest('session/request_permission', ({ params }) => this.askPermission(params))
       .onNotification('session/update', ({ params }) => this.onUpdate(params));
-    if (!child.stdin || !child.stdout) throw new Error('Claude did not start');
+    if (!child.stdin || !child.stdout) throw new Error(`${name} did not start`);
     const conn = app.connect(acp.ndJsonStream(
       /** @type {WritableStream<Uint8Array>} */ (Writable.toWeb(child.stdin)),
       /** @type {ReadableStream<Uint8Array>} */ (/** @type {unknown} */ (Readable.toWeb(child.stdout))),
     ));
     this.conn = conn;
+    const current = () => generation === this.generation;
     try {
       await conn.agent.request('initialize', { protocolVersion: acp.PROTOCOL_VERSION, clientCapabilities: {} });
+      if (!current()) throw new Error('Session was replaced');
       const session = await conn.agent.request('session/new', {
         cwd: this.root,
         mcpServers: [],
-        _meta: { systemPrompt: { append: this.systemPrompt } },
+        ...(this.agent === 'claude' ? { _meta: { systemPrompt: { append: this.systemPrompt } } } : {}),
       });
-      // In auto mode a classifier reviews tool calls in place of a prompt and blocks the risky ones.
-      // A permission request that still reaches the client shows in the panel.
-      await conn.agent.request('session/set_mode', { sessionId: session.sessionId, modeId: 'auto' });
+      if (!current()) throw new Error('Session was replaced');
+      this.updateOptions(session.configOptions);
+      this.emit();
       this.sessionId = session.sessionId;
+      // In Claude's auto mode a classifier reviews tool calls in place of a prompt and blocks the risky ones.
+      // A permission request that still reaches the client shows in the panel.
+      if (this.agent === 'claude') await conn.agent.request('session/set_mode', { sessionId: session.sessionId, modeId: 'auto' });
+      if (!current()) throw new Error('Session was replaced');
+      await this.applyPendingConfig(session.sessionId);
+      if (!current()) throw new Error('Session was replaced');
       this.sessionStatus = 'ready';
-      this.logger.info('Claude session ready for page comments');
+      this.logger.info(`${name} session ready for page comments`);
+      this.emit();
       return session.sessionId;
     } catch (error) {
       // A session that fails to start is stopped, so the next comment starts a new one.
@@ -274,11 +422,14 @@ export class CommentAgent {
   }
 
   resetSession() {
+    this.generation++;
     for (const p of [...this.permissions]) p.resolve(null);
-    this.conn?.close(new Error('Claude exited'));
+    this.conn?.close(new Error('Agent exited'));
     this.conn = null;
     this.sessionId = null;
     this.child = null;
+    this.applied.clear();
+    this.configError = '';
     this.sessionStatus = 'off';
     this.emit();
   }
@@ -306,9 +457,16 @@ export class CommentAgent {
 
   /** @param {import('@agentclientprotocol/sdk').SessionNotification} params */
   onUpdate(params) {
-    const comment = this.current;
-    if (!comment || params.sessionId !== this.sessionId) return;
+    if (params.sessionId !== this.sessionId) return;
     const update = params.update;
+    // Model or agent changes can arrive with no comment running.
+    if (update.sessionUpdate === 'config_option_update') {
+      this.updateOptions(update.configOptions);
+      this.emit();
+      return;
+    }
+    const comment = this.current;
+    if (!comment) return;
     switch (update.sessionUpdate) {
       case 'agent_message_chunk':
         // Text without a message id is a notice the CLI adds outside Claude's reply, such as Remote Control's.

@@ -12,6 +12,11 @@ export interface ClaudeCommentsOptions {
    * @default 'none'
    */
   screenshot?: 'none' | 'viewport' | 'page';
+  /**
+   * The ACP agent that applies comments. The panel can switch agents at any time; this sets the one it starts with.
+   * @default 'claude'
+   */
+  agent?: 'claude' | 'opencode';
 }
 
 /** Adds the Comment to Claude app to the dev toolbar of `astro dev`. Builds are unchanged. */

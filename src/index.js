@@ -20,7 +20,7 @@ function adapterPath() {
  * @param {import('./index.d.ts').ClaudeCommentsOptions} [options]
  * @returns {import('astro').AstroIntegration}
  */
-export function claudeComments({ instructions, screenshot = 'none' } = {}) {
+export function claudeComments({ instructions, screenshot = 'none', agent = 'claude' } = {}) {
   /** @type {URL} */
   let root;
   // A restart re-imports the config and calls this function again, so the running agent lives on globalThis,
@@ -50,6 +50,7 @@ export function claudeComments({ instructions, screenshot = 'none' } = {}) {
           root: fileURLToPath(root).replace(/\/$/, ''),
           adapter: adapterPath(),
           instructions,
+          agent,
           logger,
           onChange: state => toolbar.send('claude-comments:state', state),
         });
@@ -58,10 +59,20 @@ export function claudeComments({ instructions, screenshot = 'none' } = {}) {
         server.watcher.on('all', (event, path) => {
           if (event === 'add' || event === 'change' || event === 'unlink') current.fileChanged(path);
         });
-        toolbar.on('claude-comments:hello', () => {
+        toolbar.on('claude-comments:hello', data => {
+          const hello = /** @type {{ agent?: import('./agent.js').AgentId, config?: import('./agent.js').ConfigChoice[] }} */ (data);
+          if (hello.agent) current.setAgent(hello.agent);
+          if (hello.config?.length) current.rememberConfigs(hello.config);
           toolbar.send('claude-comments:config', { screenshot });
           toolbar.send('claude-comments:state', current.state());
         });
+        // Opening the panel starts the session, so the model and reasoning menus are ready before the first comment.
+        toolbar.on('claude-comments:prepare', () => {
+          void current.ensureSession().catch(error => logger.warn(`Could not start the agent: ${error instanceof Error ? error.message : String(error)}`));
+        });
+        toolbar.on('claude-comments:choices', data => current.rememberConfigs(/** @type {import('./agent.js').ConfigChoice[]} */ (data).config ?? []));
+        toolbar.on('claude-comments:agent', data => current.setAgent(/** @type {import('./agent.js').AgentId} */ (data).agent));
+        toolbar.on('claude-comments:config-option', data => current.setConfigOption(/** @type {import('./agent.js').ConfigChoice} */ (data)));
         toolbar.on('claude-comments:add', data => current.add(/** @type {import('./agent.js').NewComment} */ (data)));
         toolbar.on('claude-comments:permission', data => current.answerPermission(/** @type {{ id: number, optionId: string | null }} */ (data)));
         toolbar.on('claude-comments:cancel', data => current.cancel(/** @type {{ id: number }} */ (data)));

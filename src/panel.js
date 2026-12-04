@@ -8,6 +8,8 @@
 export const DOCK_EDGE = 24;
 /** How long, in milliseconds, a finished comment must have been on screen for Send's closing of the panel to count it as read. */
 export const SEEN_AFTER = 2000;
+/** How long, in milliseconds, a finished comment that did not fail stays on screen in the open panel before it counts as read and hides. */
+export const HIDE_AFTER = 5000;
 
 /** @param {Comment} c */
 export const isFinished = c => c.status !== 'queued' && c.status !== 'working';
@@ -52,13 +54,20 @@ export function sentIds(sent, comments) {
 }
 
 /**
- * Notes when each listed finished comment is first on screen in the open panel.
+ * Notes when each listed finished comment is first on screen in the open panel, and calls `hide` with its id once it has
+ * been on screen for `HIDE_AFTER`. A failure waits for the panel to close. Closing the panel clears `shownAt`, which
+ * cancels the call.
  * @param {Comment[]} listed the comments that the open panel lists
  * @param {Map<number, number>} shownAt
  * @param {number} now
+ * @param {(id: number) => void} hide
  */
-export function noteShown(listed, shownAt, now) {
-  for (const c of listed) if (isFinished(c) && !shownAt.has(c.id)) shownAt.set(c.id, now);
+export function noteShown(listed, shownAt, now, hide) {
+  for (const c of listed) {
+    if (!isFinished(c) || shownAt.has(c.id)) continue;
+    shownAt.set(c.id, now);
+    if (c.status !== 'failed') setTimeout(() => shownAt.get(c.id) === now && hide(c.id), HIDE_AFTER);
+  }
 }
 
 /**

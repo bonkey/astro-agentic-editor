@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { DOCK_EDGE, SEEN_AFTER, clampPosition, dockSide, needsReviewer, noteShown, opensPanel, readOnClose, sentIds, toolbarPlacement } from '../src/panel.js';
+import { DOCK_EDGE, HIDE_AFTER, SEEN_AFTER, clampPosition, dockSide, needsReviewer, noteShown, opensPanel, readOnClose, sentIds, toolbarPlacement } from '../src/panel.js';
 
 /** @param {number} id @param {string} status @param {string[]} [files] */
 const comment = (id, status, files = []) => ({ id, status, files });
@@ -100,8 +100,59 @@ test('closing after Send leaves unread a reply that was not on screen long enoug
 test('the open panel notes when each finished comment is first on screen', () => {
   const shownAt = new Map([[1, 500]]);
   const listed = [comment(1, 'done'), comment(2, 'failed'), comment(3, 'cancelled'), comment(4, 'working'), comment(5, 'queued')];
-  noteShown(listed, shownAt, 1000);
+  noteShown(listed, shownAt, 1000, () => {});
   assert.deepEqual([...shownAt], [[1, 500], [2, 1000], [3, 1000]]);
+});
+
+test('a finished comment hides once it has been on screen in the open panel for HIDE_AFTER', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  /** @type {number[]} */
+  const hidden = [];
+  const listed = [comment(1, 'done', ['src/pages/index.astro']), comment(2, 'done'), comment(3, 'cancelled'), comment(4, 'working')];
+  noteShown(listed, new Map(), 0, id => hidden.push(id));
+  t.mock.timers.tick(HIDE_AFTER - 1);
+  assert.deepEqual(hidden, []);
+  t.mock.timers.tick(1);
+  assert.deepEqual(hidden, [1, 2, 3]);
+});
+
+test('a failure stays in the open panel until the panel closes', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  /** @type {number[]} */
+  const hidden = [];
+  const shownAt = new Map();
+  noteShown([comment(1, 'failed')], shownAt, 0, id => hidden.push(id));
+  t.mock.timers.tick(HIDE_AFTER * 10);
+  assert.deepEqual(hidden, []);
+  // Closing still needs to know when the failure was first on screen.
+  assert.deepEqual([...shownAt], [[1, 0]]);
+});
+
+test('closing the panel cancels the wait, and opening it again starts a new one', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  /** @type {number[]} */
+  const hidden = [];
+  const shownAt = new Map();
+  noteShown([comment(1, 'done')], shownAt, 0, id => hidden.push(id));
+  t.mock.timers.tick(1000);
+  // Closing clears the times. The panel opens again a second later.
+  shownAt.clear();
+  noteShown([comment(1, 'done')], shownAt, 1000, id => hidden.push(id));
+  t.mock.timers.tick(HIDE_AFTER - 1000);
+  assert.deepEqual(hidden, []);
+  t.mock.timers.tick(1000);
+  assert.deepEqual(hidden, [1]);
+});
+
+test('rendering the open panel again does not hide a comment twice', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  /** @type {number[]} */
+  const hidden = [];
+  const shownAt = new Map();
+  noteShown([comment(1, 'done')], shownAt, 0, id => hidden.push(id));
+  noteShown([comment(1, 'done')], shownAt, 100, id => hidden.push(id));
+  t.mock.timers.tick(HIDE_AFTER * 2);
+  assert.deepEqual(hidden, [1]);
 });
 
 test('the pointer docks the panel at the left or right edge of the window', () => {

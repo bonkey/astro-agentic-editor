@@ -151,7 +151,7 @@ function readDraft(): Draft {
   }
 }
 
-/** Ids of the finished comments that were in the list when the panel last closed, in any tab of the site. */
+/** Ids of the finished comments that the reviewer has read, in any tab of the site. */
 function readIds(): Set<number> {
   try {
     return new Set(JSON.parse(localStorage.getItem(READ_KEY) ?? '[]'));
@@ -385,6 +385,14 @@ export default defineToolbarApp({
       renderQuote();
     };
 
+    /** Marks a comment as read, which hides it. The saved ids come first: another tab may have added ids that this tab has not heard of yet. */
+    const hideComment = (id: number) => {
+      read = readIds();
+      read.add(id);
+      localStorage.setItem(READ_KEY, JSON.stringify([...read]));
+      renderState();
+    };
+
     const renderState = () => {
       sessionLine.hidden = !details;
       detailsButton.textContent = details ? 'Hide details' : 'Show details';
@@ -404,7 +412,7 @@ export default defineToolbarApp({
 
       showFinishedButton.textContent = showFinished ? 'Hide finished' : 'Show finished';
       const listed = state.comments.filter(c => showFinished || !isFinished(c) || !read.has(c.id));
-      if (open) noteShown(listed, shownAt, Date.now());
+      if (open) noteShown(listed, shownAt, Date.now(), hideComment);
       list.innerHTML = listed
         .reverse()
         .map(c => `

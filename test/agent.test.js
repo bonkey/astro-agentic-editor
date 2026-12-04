@@ -139,7 +139,7 @@ test('at most four screenshots are sent', async () => {
   assert.deepEqual(prompts[0].slice(0, -1).map((/** @type {any} */ b) => b.data), ['D1', 'D2', 'D3', 'D4']);
 });
 
-test('a failed comment shows the error, with the adapter output apart from it', async () => {
+test('a failed comment shows the error as its reply', async () => {
   const { agent } = stubbedAgent();
   const ensureSession = agent.ensureSession;
   agent.ensureSession = async () => {
@@ -150,9 +150,7 @@ test('a failed comment shows the error, with the adapter output apart from it', 
   agent.stderrTail = ['line 1', 'line 2', 'line 3', 'line 4', 'line 5', 'line 6'];
   agent.add({ comment: 'Fix it.', page, quote: null });
   await settle(agent);
-  assert.equal(agent.comments[0].status, 'failed');
-  assert.equal(agent.comments[0].reply, 'Claude exited');
-  assert.deepEqual(agent.comments[0].log, ['line 2', 'line 3', 'line 4', 'line 5', 'line 6']);
+  assert.deepEqual(agent.comments[0], { id: 1, comment: 'Fix it.', path: '/posts/hello/', quote: '', status: 'failed', activity: '', reply: 'Claude exited', files: [] });
 });
 
 /**
@@ -172,11 +170,9 @@ function failingAgent(error) {
 
 test('a failed comment shows the cause from the error details on one line after the message', async () => {
   const agent = failingAgent(new RequestError(-32603, 'Internal error', { details: 'Claude Code process exited with code 1. stderr: Warning: proxy unset\nError: Not logged in\n    at main (cli.js:1:1)' }));
-  agent.stderrTail = ['[session/create] phase=settings', 'claude auth status failed: Command failed'];
   agent.add({ comment: 'Fix it.', page, quote: null });
   await settle(agent);
   assert.equal(agent.comments[0].reply, 'Internal error: Claude Code process exited with code 1. stderr: Warning: proxy unset Error: Not logged in at main (cli.js:1:1)');
-  assert.deepEqual(agent.comments[0].log, ['[session/create] phase=settings', 'claude auth status failed: Command failed']);
 });
 
 test('a long cause is cut', async () => {

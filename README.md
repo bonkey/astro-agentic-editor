@@ -24,7 +24,7 @@ Every tab of the site lists every comment. If you close the tab that sent a comm
 Until you move it, the panel opens above the dev toolbar and follows the toolbar's **Placement** setting.
 Drag the panel by its header to move it. Drop it with the pointer at the left or right edge of the window to dock it there at full height, and drag it away to undock it. The browser remembers where you left it. A docked panel stays open after you send a comment and after a reload.
 
-The panel shows the session's progress: whether Claude is running, the tool it is using, and the last output of the ACP adapter after an error.
+The panel shows the session's progress: whether Claude is running and the tool it is using.
 
 `astro build` is unchanged. The integration adds the app only in `astro dev`.
 

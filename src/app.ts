@@ -13,7 +13,6 @@ type CommentState = {
   activity: string;
   reply: string;
   files: string[];
-  log: string[];
 };
 type PanelState = {
   session: 'off' | 'starting' | 'ready';
@@ -224,7 +223,6 @@ const STYLE = `
   .failed .badge { background: #b91c1c; }
   .quoted { color: #9a9ca5; font-style: italic; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   .activity { color: #c4b5fd; font-size: 12px; }
-  .log { font: 11px ui-monospace, monospace; color: #9a9ca5; }
   .reply { color: #e5e7eb; }
   .files { font: 11px ui-monospace, monospace; color: #86efac; }
 `;
@@ -419,7 +417,6 @@ export default defineToolbarApp({
             <p>${escape(c.comment)}</p>
             ${c.status === 'working' && c.activity ? `<p class="activity">${escape(c.activity)}</p>` : ''}
             ${c.reply ? `<p class="reply">${escape(c.reply.trim())}</p>` : ''}
-            ${c.log?.length ? `<p class="log">${c.log.map(escape).join('<br>')}</p>` : ''}
             ${c.files.length ? `<p class="files">${c.files.map(escape).join('<br>')}</p>` : ''}
           </li>`)
         .join('');

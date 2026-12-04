@@ -17,7 +17,7 @@ An [Astro](https://astro.build/) dev toolbar app. Comment on a page of your runn
    - the screenshot you picked, without the dev toolbar. A yellow outline marks the quote. A whole page goes as up to four slices, each one window high, and a longer page is cut after the fourth.
 5. The panel closes. Claude edits the source and the dev server reloads the page. The panel opens again only when Claude needs you: for a permission request, for an error, or for a reply to a comment that edited no file, such as the answer to a question. The reply to a comment that edited files waits in the panel, with the files it edited.
 
-One Claude session starts with the first comment and lasts as long as the dev server. Comments run one at a time, in the order you send them, and you can cancel a queued or running one. Closing the panel hides the finished comments you have seen. **Show finished** brings them back. A draft survives a reload.
+One Claude session starts with the first comment and lasts as long as the dev server. If it fails to start, the comment fails with the error and the next comment starts a new session. Comments run one at a time, in the order you send them, and you can cancel a queued or running one. Closing the panel hides the finished comments you have seen. **Show finished** brings them back. A draft survives a reload.
 
 Drag the panel by its header to move it. Drop it with the pointer at the left or right edge of the window to dock it there at full height, and drag it away to undock it. The browser remembers where you left it. A docked panel stays open after you send a comment and after a reload.
 

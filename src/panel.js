@@ -15,12 +15,12 @@ export const HIDE_AFTER = 5000;
 export const isFinished = c => c.status !== 'queued' && c.status !== 'working';
 
 /**
- * Whether an unread comment needs the reviewer: it failed, or it finished without an edit, as an answer or a question back.
- * The reloaded page shows the result of a comment that edited files.
+ * Whether an unread comment needs the reviewer: it failed, it is waiting for the reviewer's choice, or it finished
+ * without an edit, as an answer or a question back. The reloaded page shows the result of a comment that edited files.
  * @param {Comment} c
  * @param {Set<number>} read
  */
-export const needsReviewer = (c, read) => !read.has(c.id) && (c.status === 'failed' || (c.status === 'done' && c.files.length === 0));
+export const needsReviewer = (c, read) => !read.has(c.id) && (c.status === 'failed' || c.status === 'awaiting' || (c.status === 'done' && c.files.length === 0));
 
 /**
  * Whether a state from the server opens the closed panel in this tab: Claude asks a new permission question for a comment
@@ -55,8 +55,8 @@ export function sentIds(sent, comments) {
 
 /**
  * Notes when each listed finished comment is first on screen in the open panel, and calls `hide` with its id once it has
- * been on screen for `HIDE_AFTER`. A failure waits for the panel to close. Closing the panel clears `shownAt`, which
- * cancels the call.
+ * been on screen for `HIDE_AFTER`. A failure waits for the panel to close. A comment awaiting the reviewer's choice is
+ * not noted: it clears when the reviewer's next comment starts. Closing the panel clears `shownAt`, which cancels the call.
  * @param {Comment[]} listed the comments that the open panel lists
  * @param {Map<number, number>} shownAt
  * @param {number} now
@@ -64,7 +64,7 @@ export function sentIds(sent, comments) {
  */
 export function noteShown(listed, shownAt, now, hide) {
   for (const c of listed) {
-    if (!isFinished(c) || shownAt.has(c.id)) continue;
+    if (!isFinished(c) || shownAt.has(c.id) || c.status === 'awaiting') continue;
     shownAt.set(c.id, now);
     if (c.status !== 'failed') setTimeout(() => shownAt.get(c.id) === now && hide(c.id), HIDE_AFTER);
   }
@@ -73,13 +73,14 @@ export function noteShown(listed, shownAt, now, hide) {
 /**
  * The ids of the finished comments that closing the panel marks as read.
  * Closing by hand marks them all. Closing after Send skips a comment that was on screen for less than `SEEN_AFTER`.
+ * A comment awaiting the reviewer's choice is left unread: only the reviewer's next comment answers it.
  * @param {Comment[]} comments
  * @param {Map<number, number>} shownAt when each finished comment was first on screen in the open panel
  * @param {number | null} sentAt when Send closed the panel, or null for a close by hand
  */
 export function readOnClose(comments, shownAt, sentAt) {
   return comments
-    .filter(c => isFinished(c) && (sentAt === null || sentAt - (shownAt.get(c.id) ?? sentAt) >= SEEN_AFTER))
+    .filter(c => isFinished(c) && c.status !== 'awaiting' && (sentAt === null || sentAt - (shownAt.get(c.id) ?? sentAt) >= SEEN_AFTER))
     .map(c => c.id);
 }
 

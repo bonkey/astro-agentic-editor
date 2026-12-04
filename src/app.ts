@@ -9,7 +9,7 @@ type CommentState = {
   comment: string;
   path: string;
   quote: string;
-  status: 'queued' | 'working' | 'done' | 'failed' | 'cancelled';
+  status: 'queued' | 'working' | 'awaiting' | 'done' | 'failed' | 'cancelled';
   activity: string;
   reply: string;
   files: string[];
@@ -254,6 +254,7 @@ const STYLE = `
   .meta .path { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .badge { border-radius: 4px; padding: 1px 6px; font-weight: 600; text-transform: uppercase; letter-spacing: .03em; background: #343841; color: #fff; }
   .working .badge { background: #8a63d2; }
+  .awaiting .badge { background: #b45309; }
   .done .badge { background: #15803d; }
   .failed .badge { background: #b91c1c; }
   .quoted { color: #9a9ca5; font-style: italic; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
@@ -491,9 +492,11 @@ export default defineToolbarApp({
       if (open) noteShown(listed, shownAt, Date.now(), hideComment);
       list.innerHTML = listed
         .reverse()
-        .map(c => `
+        .map(c => {
+          const badge = c.status === 'awaiting' ? 'awaiting response' : c.status;
+          return `
           <li class="${c.status}">
-            <div class="meta"><span class="badge">${c.status}</span><span class="path">${escape(c.path)}</span>${
+            <div class="meta"><span class="badge">${badge}</span><span class="path">${escape(c.path)}</span>${
               c.status === 'queued' || c.status === 'working' ? `<button class="link" data-cancel="${c.id}">Cancel</button>` : ''
             }</div>
             ${c.quote ? `<p class="quoted">“${escape(c.quote)}”</p>` : ''}
@@ -501,7 +504,8 @@ export default defineToolbarApp({
             ${c.status === 'working' && c.activity ? `<p class="activity">${escape(c.activity)}</p>` : ''}
             ${c.reply ? `<p class="reply">${escape(c.reply.trim())}</p>` : ''}
             ${c.files.length ? `<p class="files">${c.files.map(escape).join('<br>')}</p>` : ''}
-          </li>`)
+          </li>`;
+        })
         .join('');
     };
 
@@ -633,9 +637,13 @@ export default defineToolbarApp({
       if (!screenshotMode.value) screenshotMode.value = 'none';
     });
     server.on<PanelState>('claude-comments:state', next => {
+      const readCount = read.size;
       for (const c of next.comments) {
         const before = seen.get(c.id);
-        if (!open && before && before !== c.status && (c.status === 'done' || c.status === 'failed')) {
+        // The next comment starts, so the reply that waited for it has been answered.
+        const answered = before === 'awaiting' && c.status === 'done';
+        if (answered) read.add(c.id);
+        if (!open && before && before !== c.status && !answered && (c.status === 'done' || c.status === 'awaiting' || c.status === 'failed')) {
           app.toggleNotification({ state: true, level: c.status === 'failed' ? 'error' : 'info' });
         }
         seen.set(c.id, c.status);
@@ -651,10 +659,9 @@ export default defineToolbarApp({
         localStorage.setItem(configKey(state.agent), JSON.stringify(saved));
       }
       // A restarted dev server numbers its comments from 1 again, so a read id must still name a finished comment.
-      // The ids are saved only when one goes, so this tab never writes its copy over ids that another tab has just added.
-      const readCount = read.size;
+      // The ids are saved when one arrives or goes, so this tab never writes its copy over ids that another tab has just added.
       for (const id of read) if (!next.comments.some(c => c.id === id && isFinished(c))) read.delete(id);
-      if (read.size < readCount) localStorage.setItem(READ_KEY, JSON.stringify([...read]));
+      if (read.size !== readCount) localStorage.setItem(READ_KEY, JSON.stringify([...read]));
       state = next;
       renderState(force);
       // The panel opens, keeping the draft, in the tab that sent the comment: when Claude waits for a permission answer

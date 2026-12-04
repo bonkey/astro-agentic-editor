@@ -232,6 +232,58 @@ test('a file that changes while no comment runs is not recorded', async () => {
   assert.deepEqual(agent.comments[0].files, []);
 });
 
+/** A stubbed agent whose reply streams `text` on every prompt. */
+function replyingAgent(/** @type {() => string} */ text) {
+  const { agent } = stubbedAgent();
+  const ensureSession = agent.ensureSession;
+  agent.ensureSession = async () => {
+    const sessionId = await ensureSession();
+    /** @type {any} */ (agent.conn).agent.request = async () => {
+      agent.onUpdate({ sessionId: 'session', update: { sessionUpdate: 'agent_message_chunk', messageId: 'm1', content: { type: 'text', text: text() } } });
+      return { stopReason: 'end_turn' };
+    };
+    return sessionId;
+  };
+  return agent;
+}
+
+test('a reply that ends with the awaiting marker waits for the reviewer', async () => {
+  const agent = replyingAgent(() => 'Which do you want:\n- Freight train\n- Baggage system\n\n`[[awaiting]]`');
+  agent.add({ comment: 'What other ideas do you have?', page, quote: null });
+  await settle(agent);
+  assert.equal(agent.comments[0].status, 'awaiting');
+  assert.equal(agent.comments[0].reply, 'Which do you want:\n- Freight train\n- Baggage system');
+});
+
+test('the next comment answers a reply that waited for the reviewer', async () => {
+  let text = 'Pick one.\n[[awaiting]]';
+  const agent = replyingAgent(() => text);
+  agent.add({ comment: 'Which?', page, quote: null });
+  await settle(agent);
+  assert.equal(agent.comments[0].status, 'awaiting');
+  text = 'Used the freight train.';
+  agent.add({ comment: 'The freight train.', page, quote: null });
+  await settle(agent);
+  assert.deepEqual(agent.comments.map(c => c.status), ['done', 'done']);
+});
+
+test('a cancelled comment keeps the awaiting marker out of its status', async () => {
+  const { agent } = stubbedAgent();
+  const ensureSession = agent.ensureSession;
+  agent.ensureSession = async () => {
+    const sessionId = await ensureSession();
+    /** @type {any} */ (agent.conn).agent.request = async () => {
+      agent.onUpdate({ sessionId: 'session', update: { sessionUpdate: 'agent_message_chunk', messageId: 'm1', content: { type: 'text', text: 'Stopped.\n[[awaiting]]' } } });
+      return { stopReason: 'cancelled' };
+    };
+    return sessionId;
+  };
+  agent.add({ comment: 'Fix it.', page, quote: null });
+  await settle(agent);
+  assert.equal(agent.comments[0].status, 'cancelled');
+  assert.equal(agent.comments[0].reply, 'Stopped.\n[[awaiting]]');
+});
+
 /**
  * An ACP adapter that answers every request at once. `FAKE_ACP_FAIL` names a request it answers with an error,
  * `FAKE_ACP_EXIT` one at which it exits with code 1. `FAKE_ACP_ERROR`, in JSON, replaces the error it answers with.

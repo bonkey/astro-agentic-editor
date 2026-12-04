@@ -8,7 +8,7 @@ import * as acp from '@agentclientprotocol/sdk';
  * @typedef {{ path: string, title: string, section: string }} PageInfo
  * @typedef {{ data: string, mimeType: string, label: string }} Screenshot
  * @typedef {{ comment: string, page: PageInfo, quote: Quote | null, screenshots?: Screenshot[], config?: ConfigChoice[] }} NewComment
- * @typedef {'queued' | 'working' | 'done' | 'failed' | 'cancelled'} Status
+ * @typedef {'queued' | 'working' | 'awaiting' | 'done' | 'failed' | 'cancelled'} Status
  * @typedef {{ id: number, comment: string, path: string, quote: string, status: Status, activity: string, reply: string, files: string[] }} CommentState
  * @typedef {{ id: number, title: string, options: { optionId: string, name: string, kind: string }[] }} PermissionState
  * @typedef {'claude' | 'opencode'} AgentId
@@ -30,7 +30,22 @@ const SYSTEM_PROMPT = `You run behind the comment panel of this site's dev serve
 - If the comment asks a question or is unclear, answer it without editing.
 - Edit files only. Do not commit, push, build, or start a server: the reviewer watches the dev server reload.
 - You are a delegate of the comment panel, not an interactive session.
+- When the edit depends on the reviewer choosing between options, ask which one and end the reply with a line that contains only [[awaiting]].
 - End with one or two sentences: what you changed and in which file.`;
+
+/** The line an agent ends its reply with when it needs the reviewer's choice before it can edit. */
+const AWAITING_MARKER = '[[awaiting]]';
+
+/**
+ * Takes the awaiting marker out of a reply.
+ * @param {string} reply
+ * @returns {{ awaiting: boolean, reply: string }} whether the reply carried the marker, and the reply without its line
+ */
+function readAwaiting(reply) {
+  const lines = reply.split('\n');
+  const kept = lines.filter(line => line.trim().replace(/[`*_]/g, '') !== AWAITING_MARKER);
+  return { awaiting: kept.length !== lines.length, reply: kept.join('\n').trim() };
+}
 
 /** @param {NewComment} c */
 function formatPrompt(c) {
@@ -316,6 +331,8 @@ export class CommentAgent {
     if (this.current) return;
     const next = this.comments.find(c => c.status === 'queued');
     if (!next) return;
+    // The next comment answers every reply that was waiting for the reviewer's choice.
+    for (const earlier of this.comments) if (earlier.status === 'awaiting') earlier.status = 'done';
     this.current = next;
     next.status = 'working';
     next.activity = `Starting ${AGENT_NAMES[this.agent]}…`;
@@ -337,7 +354,13 @@ export class CommentAgent {
       prompt.push(...images.map(({ data, mimeType }) => ({ type: /** @type {const} */ ('image'), data, mimeType })));
       prompt.push({ type: 'text', text: this.prompts.get(next.id) ?? next.comment });
       const result = await /** @type {import('@agentclientprotocol/sdk').ClientConnection} */ (this.conn).agent.request('session/prompt', { sessionId, prompt });
-      next.status = result.stopReason === 'cancelled' ? 'cancelled' : 'done';
+      if (result.stopReason === 'cancelled') {
+        next.status = 'cancelled';
+      } else {
+        const read = readAwaiting(next.reply);
+        next.reply = read.reply;
+        next.status = read.awaiting ? 'awaiting' : 'done';
+      }
     } catch (error) {
       next.status = 'failed';
       next.reply = failureText(error);

@@ -69,7 +69,7 @@ test('the same text sent twice from one tab names two comments', () => {
   assert.deepEqual([...sentIds(sent, comments.slice(0, 2))], [1]);
 });
 
-test('a failure, an answer and a question back need the reviewer; an edit, a cancel and running work do not', () => {
+test('a failure, an answer, a question back and an awaiting reply need the reviewer; an edit, a cancel and running work do not', () => {
   const read = new Set();
   assert.equal(needsReviewer(comment(1, 'failed'), read), true);
   assert.equal(needsReviewer(comment(2, 'done'), read), true);
@@ -77,15 +77,17 @@ test('a failure, an answer and a question back need the reviewer; an edit, a can
   assert.equal(needsReviewer(comment(4, 'cancelled'), read), false);
   assert.equal(needsReviewer(comment(5, 'working'), read), false);
   assert.equal(needsReviewer(comment(6, 'queued'), read), false);
+  assert.equal(needsReviewer(comment(7, 'awaiting'), read), true);
 });
 
 test('a comment the reviewer has read needs nothing more', () => {
   assert.equal(needsReviewer(comment(1, 'failed'), new Set([1])), false);
   assert.equal(needsReviewer(comment(2, 'done'), new Set([2])), false);
+  assert.equal(needsReviewer(comment(3, 'awaiting'), new Set([3])), false);
 });
 
-test('closing by hand marks every finished comment read', () => {
-  const comments = [comment(1, 'done'), comment(2, 'failed'), comment(3, 'cancelled'), comment(4, 'working'), comment(5, 'queued')];
+test('closing by hand marks every finished comment read but an awaiting one', () => {
+  const comments = [comment(1, 'done'), comment(2, 'failed'), comment(3, 'cancelled'), comment(4, 'working'), comment(5, 'queued'), comment(6, 'awaiting')];
   assert.deepEqual(readOnClose(comments, new Map(), null), [1, 2, 3]);
 });
 
@@ -126,6 +128,17 @@ test('a failure stays in the open panel until the panel closes', t => {
   assert.deepEqual(hidden, []);
   // Closing still needs to know when the failure was first on screen.
   assert.deepEqual([...shownAt], [[1, 0]]);
+});
+
+test('a comment awaiting the reviewer stays in the open panel until the next comment starts', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  /** @type {number[]} */
+  const hidden = [];
+  const shownAt = new Map();
+  noteShown([comment(1, 'awaiting')], shownAt, 0, id => hidden.push(id));
+  t.mock.timers.tick(HIDE_AFTER * 10);
+  assert.deepEqual(hidden, []);
+  assert.deepEqual([...shownAt], []);
 });
 
 test('closing the panel cancels the wait, and opening it again starts a new one', t => {

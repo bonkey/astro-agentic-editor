@@ -32,7 +32,6 @@ const READ_KEY = 'claude-comments:read';
 const SHOW_FINISHED_KEY = 'claude-comments:show-finished';
 const SCREENSHOT_KEY = 'claude-comments:screenshot';
 const LAYOUT_KEY = 'claude-comments:layout';
-const DETAILS_KEY = 'claude-comments:details';
 const SENT_KEY = 'claude-comments:sent';
 const draftKey = () => `claude-comments:draft:${location.pathname}`;
 /** Whole-page screenshots stop after this many viewport-height slices. */
@@ -197,7 +196,7 @@ const STYLE = `
   [hidden] { display: none !important; }
   header { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; cursor: move; user-select: none; touch-action: none; }
   h2 { margin: 0; font-size: 15px; color: #fff; flex: none; }
-  /* When the session line leaves no room, the details toggle and the close button wrap together under it, at the right. */
+  /* The session line and the close button sit at the right, and wrap there when the header leaves no room. */
   header > span { text-align: right; }
   .session { font-size: 12px; color: #9a9ca5; }
   .quote { display: flex; gap: 8px; align-items: flex-start; border-left: 3px solid #facc15; padding: 4px 8px; background: #1b1e24; border-radius: 4px; font-size: 13px; }
@@ -244,7 +243,6 @@ export default defineToolbarApp({
     let read = readIds();
     const sent = readSent();
     let showFinished = sessionStorage.getItem(SHOW_FINISHED_KEY) === '1';
-    let details = localStorage.getItem(DETAILS_KEY) === '1';
     let layout = readLayout();
     /** When each finished comment was first on screen in the open panel. */
     const shownAt = new Map<number, number>();
@@ -268,7 +266,7 @@ export default defineToolbarApp({
     win.setAttribute('placement', toolbarPlacement(localStorage.getItem('astro:dev-toolbar:settings'), configured));
     app.onToolbarPlacementUpdated(({ placement }) => win.setAttribute('placement', placement));
     win.innerHTML = `
-      <header><h2>Comment to Claude</h2><span><span class="session"></span> <button class="link details"></button>&nbsp;<button class="close" title="Close" aria-label="Close">×</button></span></header>
+      <header><h2>Comment to Claude</h2><span><span class="session"></span>&nbsp;<button class="close" title="Close" aria-label="Close">×</button></span></header>
       <div class="permission" hidden></div>
       <div class="quote" hidden><p></p><button class="x" title="Comment on the whole page instead">×</button></div>
       <p class="scope"></p>
@@ -294,7 +292,6 @@ export default defineToolbarApp({
     const sendButton = $<HTMLButtonElement>('.send');
     const screenshotMode = $<HTMLSelectElement>('select.screenshot');
     const header = $<HTMLElement>('header');
-    const detailsButton = $<HTMLButtonElement>('.details');
     textarea.value = draft.comment;
     // The choice lasts for the browser tab; until the reviewer makes one, the integration's option sets it.
     screenshotMode.value = sessionStorage.getItem(SCREENSHOT_KEY) ?? 'none';
@@ -394,8 +391,6 @@ export default defineToolbarApp({
     };
 
     const renderState = () => {
-      sessionLine.hidden = !details;
-      detailsButton.textContent = details ? 'Hide details' : 'Show details';
       sessionLine.textContent = {
         off: 'Claude starts with the first comment',
         starting: 'Starting Claude…',
@@ -422,9 +417,9 @@ export default defineToolbarApp({
             }</div>
             ${c.quote ? `<p class="quoted">“${escape(c.quote)}”</p>` : ''}
             <p>${escape(c.comment)}</p>
-            ${details && c.status === 'working' && c.activity ? `<p class="activity">${escape(c.activity)}</p>` : ''}
+            ${c.status === 'working' && c.activity ? `<p class="activity">${escape(c.activity)}</p>` : ''}
             ${c.reply ? `<p class="reply">${escape(c.reply.trim())}</p>` : ''}
-            ${details && c.log?.length ? `<p class="log">${c.log.map(escape).join('<br>')}</p>` : ''}
+            ${c.log?.length ? `<p class="log">${c.log.map(escape).join('<br>')}</p>` : ''}
             ${c.files.length ? `<p class="files">${c.files.map(escape).join('<br>')}</p>` : ''}
           </li>`)
         .join('');
@@ -482,12 +477,6 @@ export default defineToolbarApp({
       showFinished = !showFinished;
       if (showFinished) sessionStorage.setItem(SHOW_FINISHED_KEY, '1');
       else sessionStorage.removeItem(SHOW_FINISHED_KEY);
-      renderState();
-    });
-    detailsButton.addEventListener('click', () => {
-      details = !details;
-      if (details) localStorage.setItem(DETAILS_KEY, '1');
-      else localStorage.removeItem(DETAILS_KEY);
       renderState();
     });
     // Closes the panel as the toolbar icon does. The toolbar ignores Escape while it is hidden, which it usually is after the panel opens by itself.

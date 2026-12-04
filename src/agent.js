@@ -213,7 +213,7 @@ export class CommentAgent {
     } catch (error) {
       next.status = 'failed';
       next.reply = failureText(error);
-      // The adapter's last output, which the panel shows only with its details.
+      // The adapter's last output, which the panel shows under the error.
       next.log = this.stderrTail.slice(-5);
     }
     next.activity = '';

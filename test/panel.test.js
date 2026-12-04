@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { DOCK_EDGE, SEEN_AFTER, clampPosition, dockSide, needsReviewer, opensPanel, readOnClose, sentIds, toolbarPlacement } from '../src/panel.js';
+import { DOCK_EDGE, SEEN_AFTER, clampPosition, dockSide, needsReviewer, noteShown, opensPanel, readOnClose, sentIds, toolbarPlacement } from '../src/panel.js';
 
 /** @param {number} id @param {string} status @param {string[]} [files] */
 const comment = (id, status, files = []) => ({ id, status, files });
@@ -95,6 +95,13 @@ test('closing after Send leaves unread a reply that was not on screen long enoug
   const shownAt = new Map([[1, sentAt - SEEN_AFTER], [2, sentAt - SEEN_AFTER + 1], [4, sentAt - 60_000]]);
   // 1 was on screen long enough, 2 arrived just before Send, and 3 was never on screen.
   assert.deepEqual(readOnClose(comments, shownAt, sentAt), [1]);
+});
+
+test('the open panel notes when each finished comment is first on screen', () => {
+  const shownAt = new Map([[1, 500]]);
+  const listed = [comment(1, 'done'), comment(2, 'failed'), comment(3, 'cancelled'), comment(4, 'working'), comment(5, 'queued')];
+  noteShown(listed, shownAt, 1000);
+  assert.deepEqual([...shownAt], [[1, 500], [2, 1000], [3, 1000]]);
 });
 
 test('the pointer docks the panel at the left or right edge of the window', () => {

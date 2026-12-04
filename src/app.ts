@@ -1,6 +1,6 @@
 import { defineToolbarApp } from 'astro/toolbar';
 import { domToCanvas } from 'modern-screenshot';
-import { clampPosition, dockSide, isFinished, opensPanel, readOnClose, sentIds, toolbarPlacement } from './panel.js';
+import { clampPosition, dockSide, isFinished, noteShown, opensPanel, readOnClose, sentIds, toolbarPlacement } from './panel.js';
 
 type Quote = { text: string; context: string; heading: string; source: string };
 type Screenshot = { data: string; mimeType: string; label: string };
@@ -404,7 +404,7 @@ export default defineToolbarApp({
 
       showFinishedButton.textContent = showFinished ? 'Hide finished' : 'Show finished';
       const listed = state.comments.filter(c => showFinished || !isFinished(c) || !read.has(c.id));
-      if (open) for (const c of listed) if (isFinished(c) && !shownAt.has(c.id)) shownAt.set(c.id, Date.now());
+      if (open) noteShown(listed, shownAt, Date.now());
       list.innerHTML = listed
         .reverse()
         .map(c => `

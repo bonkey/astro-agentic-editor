@@ -52,6 +52,16 @@ export function sentIds(sent, comments) {
 }
 
 /**
+ * Notes when each listed finished comment is first on screen in the open panel.
+ * @param {Comment[]} listed the comments that the open panel lists
+ * @param {Map<number, number>} shownAt
+ * @param {number} now
+ */
+export function noteShown(listed, shownAt, now) {
+  for (const c of listed) if (isFinished(c) && !shownAt.has(c.id)) shownAt.set(c.id, now);
+}
+
+/**
  * The ids of the finished comments that closing the panel marks as read.
  * Closing by hand marks them all. Closing after Send skips a comment that was on screen for less than `SEEN_AFTER`.
  * @param {Comment[]} comments

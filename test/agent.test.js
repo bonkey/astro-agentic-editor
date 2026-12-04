@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
+import { RequestError } from '@agentclientprotocol/sdk';
 import { CommentAgent } from '../src/agent.js';
 
 /** An agent whose session is a stub that records each `session/prompt` and answers it at once. */
@@ -154,6 +155,60 @@ test('a failed comment shows the error, with the adapter output apart from it', 
   assert.deepEqual(agent.comments[0].log, ['line 2', 'line 3', 'line 4', 'line 5', 'line 6']);
 });
 
+/**
+ * A stubbed agent whose `session/prompt` fails with `error`.
+ * @param {unknown} error
+ */
+function failingAgent(error) {
+  const { agent } = stubbedAgent();
+  const ensureSession = agent.ensureSession;
+  agent.ensureSession = async () => {
+    const sessionId = await ensureSession();
+    /** @type {any} */ (agent.conn).agent.request = async () => { throw error; };
+    return sessionId;
+  };
+  return agent;
+}
+
+test('a failed comment shows the cause from the error details on one line after the message', async () => {
+  const agent = failingAgent(new RequestError(-32603, 'Internal error', { details: 'Claude Code process exited with code 1. stderr: Warning: proxy unset\nError: Not logged in\n    at main (cli.js:1:1)' }));
+  agent.stderrTail = ['[session/create] phase=settings', 'claude auth status failed: Command failed'];
+  agent.add({ comment: 'Fix it.', page, quote: null });
+  await settle(agent);
+  assert.equal(agent.comments[0].reply, 'Internal error: Claude Code process exited with code 1. stderr: Warning: proxy unset Error: Not logged in at main (cli.js:1:1)');
+  assert.deepEqual(agent.comments[0].log, ['[session/create] phase=settings', 'claude auth status failed: Command failed']);
+});
+
+test('a long cause is cut', async () => {
+  const agent = failingAgent(new RequestError(-32603, 'Internal error', { details: `stderr: ${'x'.repeat(500)}` }));
+  agent.add({ comment: 'Fix it.', page, quote: null });
+  await settle(agent);
+  assert.equal(agent.comments[0].reply, `Internal error: stderr: ${'x'.repeat(191)}…`);
+});
+
+test('an error that names its cause shows only its message, whatever data it carries', async () => {
+  for (const data of [{ startupFailureReason: 'proxy_invalid' }, { details: 'unknown option --initialize-fields' }]) {
+    const agent = failingAgent(RequestError.internalError(data, 'Invalid proxy URL in HTTPS_PROXY'));
+    agent.add({ comment: 'Fix it.', page, quote: null });
+    await settle(agent);
+    assert.equal(agent.comments[0].reply, 'Internal error: Invalid proxy URL in HTTPS_PROXY');
+  }
+});
+
+test('a cancelled running comment shows no error', async () => {
+  const { agent } = stubbedAgent();
+  const ensureSession = agent.ensureSession;
+  agent.ensureSession = async () => {
+    const sessionId = await ensureSession();
+    /** @type {any} */ (agent.conn).agent.request = async () => ({ stopReason: 'cancelled' });
+    return sessionId;
+  };
+  agent.add({ comment: 'Fix it.', page, quote: null });
+  await settle(agent);
+  assert.equal(agent.comments[0].status, 'cancelled');
+  assert.equal(agent.comments[0].reply, '');
+});
+
 test('a file that changes while a comment runs is one of its edits, whichever tool changed it', async () => {
   const { agent } = stubbedAgent();
   const ensureSession = agent.ensureSession;
@@ -183,7 +238,8 @@ test('a file that changes while no comment runs is not recorded', async () => {
 
 /**
  * An ACP adapter that answers every request at once. `FAKE_ACP_FAIL` names a request it answers with an error,
- * `FAKE_ACP_EXIT` one at which it exits with code 1. It lives outside `test/`, where `node --test` would run it.
+ * `FAKE_ACP_EXIT` one at which it exits with code 1. `FAKE_ACP_ERROR`, in JSON, replaces the error it answers with.
+ * It lives outside `test/`, where `node --test` would run it.
  */
 const FAKE_ADAPTER = `
 import { createInterface } from 'node:readline';
@@ -198,7 +254,7 @@ createInterface({ input: process.stdin }).on('line', line => {
   if (id === undefined) return;
   console.error('got ' + method);
   if (method === process.env.FAKE_ACP_EXIT) process.exit(1);
-  if (method === process.env.FAKE_ACP_FAIL) send({ id, error: { code: -32603, message: method + ' failed' } });
+  if (method === process.env.FAKE_ACP_FAIL) send({ id, error: process.env.FAKE_ACP_ERROR ? JSON.parse(process.env.FAKE_ACP_ERROR) : { code: -32603, message: method + ' failed' } });
   else send({ id, result: results[method] ?? {} });
 });
 `;
@@ -234,7 +290,7 @@ function adapterAgent(t, env = {}) {
       child = value;
     },
   });
-  const saved = Object.fromEntries(['FAKE_ACP_FAIL', 'FAKE_ACP_EXIT'].map(k => [k, process.env[k]]));
+  const saved = Object.fromEntries(['FAKE_ACP_FAIL', 'FAKE_ACP_EXIT', 'FAKE_ACP_ERROR'].map(k => [k, process.env[k]]));
   setEnv(env);
   t.after(() => {
     agent.dispose();
@@ -246,7 +302,7 @@ function adapterAgent(t, env = {}) {
 
 /** @param {Record<string, string | undefined>} env */
 function setEnv(env) {
-  for (const key of ['FAKE_ACP_FAIL', 'FAKE_ACP_EXIT']) {
+  for (const key of ['FAKE_ACP_FAIL', 'FAKE_ACP_EXIT', 'FAKE_ACP_ERROR']) {
     if (env[key] === undefined) delete process.env[key];
     else process.env[key] = env[key];
   }
@@ -289,6 +345,19 @@ for (const method of ['initialize', 'session/new', 'session/set_mode']) {
     assert.equal(states.at(-1)?.session, 'off');
     assert.equal(agent.child, null);
     assert.ok(await exits(children[0]), 'the adapter is still running');
+  });
+}
+
+/** The error the ACP SDK sends for an adapter whose Claude CLI exits at the start. */
+const CLI_EXITED = { code: -32603, message: 'Internal error', data: { details: 'Claude Code process exited with code 1. stderr: Not logged in' } };
+
+for (const method of ['session/new', 'session/prompt']) {
+  test(`a failure at ${method} shows the cause from the error details`, async t => {
+    const { agent } = adapterAgent(t, { FAKE_ACP_FAIL: method, FAKE_ACP_ERROR: JSON.stringify(CLI_EXITED) });
+    agent.add({ comment: 'Fix it.', page, quote: null });
+    await settle(agent);
+    assert.equal(agent.comments[0].status, 'failed');
+    assert.equal(agent.comments[0].reply, 'Internal error: Claude Code process exited with code 1. stderr: Not logged in');
   });
 }
 

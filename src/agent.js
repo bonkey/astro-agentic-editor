@@ -56,6 +56,26 @@ function validScreenshots(screenshots) {
     .map(s => ({ data: s.data, mimeType: s.mimeType, label: String(s.label ?? '') }));
 }
 
+/** The message of the ACP SDK's error for a plain error that the adapter threw. */
+const BARE_ERROR = acp.RequestError.internalError().message;
+/** The longest cause, in characters, that a failed comment shows after a bare error. */
+const MAX_CAUSE = 200;
+
+/**
+ * The error of a failed comment. When the adapter throws a plain error, such as the Claude CLI exiting at the start,
+ * the ACP SDK answers with a bare "Internal error" and puts the thrown message in `data.details`.
+ * That cause follows the bare message, on one line and cut at `MAX_CAUSE` characters.
+ * Any other error's message already says what went wrong.
+ * @param {unknown} error
+ */
+function failureText(error) {
+  const message = error instanceof Error ? error.message : String(error);
+  const details = error instanceof acp.RequestError && message === BARE_ERROR ? /** @type {{ details?: unknown } | null | undefined} */ (error.data)?.details : undefined;
+  const cause = typeof details === 'string' ? details.replace(/\s+/g, ' ').trim() : '';
+  if (!cause) return message;
+  return `${message}: ${cause.length > MAX_CAUSE ? `${cause.slice(0, MAX_CAUSE - 1)}…` : cause}`;
+}
+
 function claudeExecutable() {
   if (process.env.CLAUDE_CODE_EXECUTABLE) return process.env.CLAUDE_CODE_EXECUTABLE;
   try {
@@ -192,7 +212,7 @@ export class CommentAgent {
       next.status = result.stopReason === 'cancelled' ? 'cancelled' : 'done';
     } catch (error) {
       next.status = 'failed';
-      next.reply = error instanceof Error ? error.message : String(error);
+      next.reply = failureText(error);
       // The adapter's last output, which the panel shows only with its details.
       next.log = this.stderrTail.slice(-5);
     }

@@ -197,6 +197,20 @@ export class CommentAgent {
     child?.kill();
   }
 
+  /** Stops the session and starts a new one, so the agent has no context from the earlier comments. */
+  restart() {
+    // A restart would make the running comment fail with the session it loses.
+    if (this.current) return;
+    const child = this.child;
+    // The next start must not wait for a start that the restart has replaced.
+    this.starting = null;
+    this.resetSession();
+    child?.kill();
+    void this.ensureSession().catch(error => {
+      this.logger.warn(`Could not restart the agent: ${error instanceof Error ? error.message : String(error)}`);
+    });
+  }
+
   /** @returns {{ command: string, args: string[], env: NodeJS.ProcessEnv }} */
   adapterProcess() {
     if (this.agent === 'opencode') {
@@ -375,8 +389,12 @@ export class CommentAgent {
   ensureSession() {
     if (this.conn && this.sessionId) return Promise.resolve(this.sessionId);
     if (this.starting) return this.starting;
-    this.starting = this.startSession().finally(() => { this.starting = null; });
-    return this.starting;
+    const starting = this.startSession().finally(() => {
+      // A restart clears this before the old start settles, and the old start must not clear the new one.
+      if (this.starting === starting) this.starting = null;
+    });
+    this.starting = starting;
+    return starting;
   }
 
   /** @returns {Promise<string>} */

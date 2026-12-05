@@ -70,6 +70,7 @@ export function claudeComments({ instructions, screenshot = 'none', agent = 'cla
         toolbar.on('claude-comments:prepare', () => {
           void current.ensureSession().catch(error => logger.warn(`Could not start the agent: ${error instanceof Error ? error.message : String(error)}`));
         });
+        toolbar.on('claude-comments:restart', () => current.restart());
         toolbar.on('claude-comments:choices', data => current.rememberConfigs(/** @type {import('./agent.js').ConfigChoice[]} */ (data).config ?? []));
         toolbar.on('claude-comments:agent', data => current.setAgent(/** @type {import('./agent.js').AgentId} */ (data).agent));
         toolbar.on('claude-comments:config-option', data => current.setConfigOption(/** @type {import('./agent.js').ConfigChoice} */ (data)));

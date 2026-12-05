@@ -570,3 +570,31 @@ test('a prepared session and the first comment share one adapter', async t => {
   await settle(agent);
   assert.equal(children.length, 1);
 });
+
+test('restarting stops the adapter and starts a new session with the earlier comments left out', async t => {
+  const { agent, states, children, log } = adapterAgent(t);
+  agent.add({ comment: 'First.', page, quote: null });
+  await settle(agent);
+  assert.equal(children.length, 1);
+  agent.restart();
+  await waitFor(() => agent.sessionStatus === 'ready' && children.length === 2);
+  assert.ok(await exits(children[0]), 'the old adapter is still running');
+  assert.equal(states.at(-1)?.session, 'ready');
+  assert.deepEqual(agent.comments.map(c => c.status), ['done']);
+  agent.add({ comment: 'Second.', page, quote: null });
+  await settle(agent);
+  // The second comment runs in the restarted session.
+  assert.equal(children.length, 2);
+  assert.equal(log().filter(c => c.method === 'session/new').length, 2);
+});
+
+test('a restart leaves a running comment alone', async t => {
+  const { agent, children } = adapterAgent(t);
+  agent.add({ comment: 'First.', page, quote: null });
+  await settle(agent);
+  agent.current = /** @type {any} */ (agent.comments[0]);
+  agent.restart();
+  assert.equal(children.length, 1);
+  assert.equal(agent.sessionStatus, 'ready');
+  agent.current = null;
+});

@@ -237,6 +237,7 @@ const STYLE = `
   button { font: inherit; font-size: 12px; cursor: pointer; border-radius: 6px; border: 1px solid #343841; background: #232630; color: #fff; padding: 4px 10px; }
   button.primary { background: #8a63d2; border-color: #8a63d2; }
   button.link { background: none; border: none; color: #9a9ca5; padding: 0; text-decoration: underline; }
+  button:disabled { opacity: .5; cursor: default; }
   button.x, button.close { background: none; border: none; color: #9a9ca5; padding: 0 2px; font-size: 14px; line-height: 1; }
   select { font: inherit; font-size: 12px; border-radius: 6px; border: 1px solid #343841; background: #232630; color: #fff; padding: 3px 4px; }
   .settings { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 10px; }
@@ -300,7 +301,7 @@ export default defineToolbarApp({
     win.setAttribute('placement', toolbarPlacement(localStorage.getItem('astro:dev-toolbar:settings'), configured));
     app.onToolbarPlacementUpdated(({ placement }) => win.setAttribute('placement', placement));
     win.innerHTML = `
-      <header><h2 class="title"></h2><span><span class="session"></span>&nbsp;<button class="close" title="Close" aria-label="Close">×</button></span></header>
+      <header><h2 class="title"></h2><span><span class="session"></span>&nbsp;<button class="link restart" title="Start a new session without the earlier comments">Restart</button>&nbsp;<button class="close" title="Close" aria-label="Close">×</button></span></header>
       <div class="permission" hidden></div>
       <div class="quote" hidden><p></p><button class="x" title="Comment on the whole page instead">×</button></div>
       <p class="scope"></p>
@@ -330,6 +331,7 @@ export default defineToolbarApp({
     const permissionBox = $<HTMLDivElement>('.permission');
     const showFinishedButton = $<HTMLButtonElement>('.show-finished');
     const sendButton = $<HTMLButtonElement>('.send');
+    const restartButton = $<HTMLButtonElement>('.restart');
     const screenshotMode = $<HTMLSelectElement>('select.screenshot');
     const title = $<HTMLHeadingElement>('h2.title');
     const agentMode = $<HTMLSelectElement>('select.agent');
@@ -477,6 +479,7 @@ export default defineToolbarApp({
         starting: `Starting ${name}…`,
         ready: `${name} session ready`,
       }[state.session];
+      restartButton.disabled = state.comments.some(c => c.status === 'working');
       renderConfig(force);
 
       const permission = state.permission;
@@ -575,6 +578,7 @@ export default defineToolbarApp({
     };
     modelMode.addEventListener('change', () => configChanged(modelMode, 'model'));
     effortMode.addEventListener('change', () => configChanged(effortMode, 'effort'));
+    restartButton.addEventListener('click', () => server.send('claude-comments:restart', {}));
     showFinishedButton.addEventListener('click', () => {
       showFinished = !showFinished;
       if (showFinished) sessionStorage.setItem(SHOW_FINISHED_KEY, '1');

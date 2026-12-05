@@ -25,7 +25,7 @@ Every tab of the site lists every comment. If you close the tab that sent a comm
 Until you move it, the panel opens above the dev toolbar and follows the toolbar's **Placement** setting.
 Drag the panel by its header to move it. Drop it with the pointer at the left or right edge of the window to dock it there at full height, and drag it away to undock it. The browser remembers where you left it. A docked panel stays open after you send a comment and after a reload.
 
-The panel shows the session's progress: whether the agent is running and the tool it is using.
+The panel shows the session's progress: whether the agent is running and the tool it is using. A reply is formatted as Markdown: headings, lists, quotes, code blocks, inline code, emphasis, links and struck text. Raw HTML in a reply stays text.
 
 `astro build` is unchanged. The integration adds the app only in `astro dev`.
 
@@ -87,7 +87,7 @@ Run `astro dev` and click the speech bubble in the dev toolbar.
 
 ## How it is built
 
-[`src/index.js`](src/index.js) registers the toolbar app with [Astro's dev toolbar API](https://docs.astro.build/en/reference/dev-toolbar-app-reference/). [`src/app.ts`](src/app.ts) is the panel in the browser, and takes screenshots with [modern-screenshot](https://github.com/qq15725/modern-screenshot). [`src/agent.js`](src/agent.js) starts [claude-agent-acp](https://github.com/agentclientprotocol/claude-agent-acp) or `opencode acp`, keeps the session and the comment queue on the dev server, commits each comment's edits, and exposes each agent's model and reasoning options to the panel.
+[`src/index.js`](src/index.js) registers the toolbar app with [Astro's dev toolbar API](https://docs.astro.build/en/reference/dev-toolbar-app-reference/). [`src/app.ts`](src/app.ts) is the panel in the browser, and takes screenshots with [modern-screenshot](https://github.com/qq15725/modern-screenshot). [`src/markdown.js`](src/markdown.js) turns a reply's Markdown into the panel's HTML. [`src/agent.js`](src/agent.js) starts [claude-agent-acp](https://github.com/agentclientprotocol/claude-agent-acp) or `opencode acp`, keeps the session and the comment queue on the dev server, commits each comment's edits, and exposes each agent's model and reasoning options to the panel.
 
 ## License
 

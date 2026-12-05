@@ -1,5 +1,6 @@
 import { defineToolbarApp } from 'astro/toolbar';
 import { domToCanvas } from 'modern-screenshot';
+import { markdown } from './markdown.js';
 import { clampPosition, dockSide, isFinished, noteShown, opensPanel, readOnClose, sentIds, toolbarPlacement } from './panel.js';
 
 type Quote = { text: string; context: string; heading: string; source: string };
@@ -260,7 +261,22 @@ const STYLE = `
   .failed .badge { background: #b91c1c; }
   .quoted { color: #9a9ca5; font-style: italic; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   .activity { color: #c4b5fd; font-size: 12px; }
-  .reply { color: #e5e7eb; }
+  .reply { color: #e5e7eb; margin: 0; }
+  /* The reply is Markdown, so its blocks reset the list and paragraph styles that the panel sets for the comment card. */
+  .reply > :last-child { margin-bottom: 0; }
+  .reply p, .reply ul, .reply ol, .reply pre, .reply blockquote { margin: 0 0 6px; }
+  .reply p { white-space: normal; }
+  .reply .md-heading { font-weight: 600; color: #fff; }
+  .reply ul, .reply ol { display: block; padding-left: 18px; }
+  .reply ul { list-style: disc; }
+  .reply ol { list-style: decimal; }
+  .reply li { display: list-item; border: none; padding: 0; }
+  .reply code { font: 11.5px ui-monospace, monospace; background: #0d0f13; border: 1px solid #343841; border-radius: 4px; padding: 0 3px; }
+  .reply pre { background: #0d0f13; border: 1px solid #343841; border-radius: 6px; padding: 6px 8px; overflow-x: auto; }
+  .reply pre code { border: none; padding: 0; background: none; }
+  .reply blockquote { border-left: 3px solid #343841; padding-left: 8px; color: #9a9ca5; }
+  .reply a { color: #c4b5fd; }
+  .reply hr { border: none; border-top: 1px solid #343841; margin: 8px 0; }
   .files { font: 11px ui-monospace, monospace; color: #86efac; }
 `;
 
@@ -505,7 +521,7 @@ export default defineToolbarApp({
             ${c.quote ? `<p class="quoted">“${escape(c.quote)}”</p>` : ''}
             <p>${escape(c.comment)}</p>
             ${c.status === 'working' && c.activity ? `<p class="activity">${escape(c.activity)}</p>` : ''}
-            ${c.reply ? `<p class="reply">${escape(c.reply.trim())}</p>` : ''}
+            ${c.reply ? `<div class="reply">${markdown(c.reply.trim())}</div>` : ''}
             ${c.files.length ? `<p class="files">${c.files.map(escape).join('<br>')}</p>` : ''}
           </li>`;
         })

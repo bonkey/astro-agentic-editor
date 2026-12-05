@@ -295,10 +295,11 @@ import { createInterface } from 'node:readline';
 import { appendFileSync } from 'node:fs';
 const options = process.env.FAKE_ACP_OPTIONS ? JSON.parse(process.env.FAKE_ACP_OPTIONS) : null;
 const results = {
-  initialize: { protocolVersion: 1, agentCapabilities: {}, authMethods: [] },
-  'session/new': { sessionId: 'fake-session', configOptions: options ?? [] },
+  initialize: { protocolVersion: 1, agentCapabilities: { loadSession: true }, authMethods: [] },
+  'session/load': { configOptions: options ?? [] },
   'session/prompt': { stopReason: 'end_turn' },
 };
+let sessions = 0;
 const send = message => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\\n');
 createInterface({ input: process.stdin }).on('line', line => {
   const { id, method, params } = JSON.parse(line);
@@ -307,6 +308,7 @@ createInterface({ input: process.stdin }).on('line', line => {
   if (process.env.FAKE_ACP_LOG) appendFileSync(process.env.FAKE_ACP_LOG, JSON.stringify({ method, params }) + '\\n');
   if (method === process.env.FAKE_ACP_EXIT) process.exit(1);
   if (method === process.env.FAKE_ACP_FAIL) send({ id, error: process.env.FAKE_ACP_ERROR ? JSON.parse(process.env.FAKE_ACP_ERROR) : { code: -32603, message: method + ' failed' } });
+  else if (method === 'session/new') send({ id, result: { sessionId: 'fake-session-' + process.pid + '-' + ++sessions, configOptions: options ?? [] } });
   else if (method === 'session/set_config_option') {
     const option = options?.find(o => o.id === params.configId);
     if (option) option.currentValue = params.value;
@@ -503,7 +505,7 @@ test('model and reasoning options from the agent reach the panel state', async t
     { id: 'model', name: 'Model', category: 'model', value: 'opus', options: OPTIONS[0].options },
     { id: 'effort', name: 'Effort', category: 'thought_level', value: 'medium', options: OPTIONS[1].options },
   ]);
-  agent.onUpdate({ sessionId: 'fake-session', update: { sessionUpdate: 'config_option_update', configOptions: [{ ...OPTIONS[1], currentValue: 'high' }] } });
+  agent.onUpdate({ sessionId: agent.sessionId, update: { sessionUpdate: 'config_option_update', configOptions: [{ ...OPTIONS[1], currentValue: 'high' }] } });
   assert.equal(agent.state().options.find(o => o.id === 'effort')?.value, 'high');
 });
 
@@ -513,10 +515,7 @@ test('saved model and reasoning are applied before the first prompt, in that ord
   agent.add({ comment: 'Fix it.', page, quote: null, config: [{ configId: 'model', value: 'sonnet' }, { configId: 'effort', value: 'high' }] });
   await settle(agent);
   const calls = log();
-  assert.deepEqual(calls.filter(c => c.method === 'session/set_config_option').map(c => c.params), [
-    { sessionId: 'fake-session', configId: 'model', value: 'sonnet' },
-    { sessionId: 'fake-session', configId: 'effort', value: 'high' },
-  ]);
+  assert.deepEqual(calls.filter(c => c.method === 'session/set_config_option').map(c => [c.params.configId, c.params.value]), [['model', 'sonnet'], ['effort', 'high']]);
   assert.ok(calls.findIndex(c => c.method === 'session/prompt') > calls.findIndex(c => c.method === 'session/set_config_option'));
   assert.deepEqual(states.at(-1)?.options.map(o => [o.id, o.value]), [['model', 'sonnet'], ['effort', 'high']]);
 });
@@ -527,7 +526,7 @@ test('a model change reaches the running session and updates the panel', async t
   await settle(agent);
   agent.setConfigOption({ configId: 'model', value: 'sonnet' });
   await waitFor(() => agent.applied.get('model') === 'sonnet');
-  assert.deepEqual(log().filter(c => c.method === 'session/set_config_option').map(c => c.params), [{ sessionId: 'fake-session', configId: 'model', value: 'sonnet' }]);
+  assert.deepEqual(log().filter(c => c.method === 'session/set_config_option').map(c => c.params), [{ sessionId: agent.sessionId, configId: 'model', value: 'sonnet' }]);
   assert.equal(agent.state().options.find(o => o.id === 'model')?.value, 'sonnet');
 });
 
@@ -599,6 +598,134 @@ test('a restart leaves a running comment alone', async t => {
   assert.equal(children.length, 1);
   assert.equal(agent.sessionStatus, 'ready');
   agent.current = null;
+});
+
+test('a retried comment runs again, with the reply it failed with cleared', async () => {
+  const { agent, prompts } = stubbedAgent();
+  const ensureSession = agent.ensureSession;
+  let fail = true;
+  agent.ensureSession = async () => {
+    const sessionId = await ensureSession();
+    const request = /** @type {any} */ (agent.conn).agent.request;
+    /** @type {any} */ (agent.conn).agent.request = async (/** @type {string} */ method, /** @type {any} */ params) => {
+      if (method === 'session/prompt' && fail) {
+        fail = false;
+        throw new Error('Agent exited');
+      }
+      return request(method, params);
+    };
+    return sessionId;
+  };
+  agent.add({ comment: 'Fix it.', page, quote: null });
+  await settle(agent);
+  assert.deepEqual([agent.comments[0].status, agent.comments[0].reply], ['failed', 'Agent exited']);
+  agent.retry({ id: 1 });
+  assert.deepEqual([agent.comments[0].status, agent.comments[0].reply], ['working', '']);
+  await settle(agent);
+  assert.equal(agent.comments[0].status, 'done');
+  // The failed attempt never reached the adapter; the retry sends the comment's stored prompt.
+  assert.equal(prompts.length, 1);
+  assert.equal(/** @type {{ text: string }} */ (prompts[0][0]).text, agent.prompts.get(1));
+});
+
+test('a retry of a comment that did not fail does nothing', async () => {
+  const { agent, prompts } = stubbedAgent();
+  agent.add({ comment: 'Answered.', page, quote: null });
+  await settle(agent);
+  agent.retry({ id: 1 });
+  await settle(agent);
+  assert.equal(prompts.length, 1);
+  assert.equal(agent.comments[0].status, 'done');
+});
+
+test('a retried comment waits for the comment that runs, so two runs never overlap', async () => {
+  const { agent, prompts } = stubbedAgent();
+  const ensureSession = agent.ensureSession;
+  /** @type {'fail' | 'hold' | 'pass'} */
+  let mode = 'fail';
+  let held = false;
+  /** @type {() => void} */
+  let release = () => {};
+  agent.ensureSession = async () => {
+    const sessionId = await ensureSession();
+    /** @type {any} */ (agent.conn).agent.request = async (/** @type {string} */ method, /** @type {any} */ params) => {
+      if (method !== 'session/prompt') return { stopReason: 'end_turn' };
+      prompts.push(params.prompt);
+      if (mode === 'fail') {
+        mode = 'hold';
+        throw new Error('Agent exited');
+      }
+      if (mode === 'hold') {
+        held = true;
+        await new Promise(resolve => (release = /** @type {any} */ (resolve)));
+        mode = 'pass';
+      }
+      return { stopReason: 'end_turn' };
+    };
+    return sessionId;
+  };
+  agent.add({ comment: 'First.', page, quote: null });
+  await settle(agent);
+  agent.add({ comment: 'Second.', page, quote: null });
+  await waitFor(() => held);
+  agent.retry({ id: 1 });
+  assert.deepEqual([agent.comments[0].status, agent.current?.id], ['queued', 2]);
+  // A second press before the retry starts must not add a third run.
+  agent.retry({ id: 1 });
+  release();
+  await settle(agent);
+  assert.deepEqual(agent.comments.map(c => c.status), ['done', 'done']);
+  assert.equal(prompts.length, 3);
+});
+
+test('a retried comment resumes the session that failed, so the earlier comments stay in context', async t => {
+  const { agent, children, log } = adapterAgent(t, { FAKE_ACP_EXIT: 'session/prompt' });
+  agent.add({ comment: 'Fix it.', page, quote: null });
+  await settle(agent);
+  await waitFor(() => !!agent.lost);
+  const failed = /** @type {{ sessionId: string }} */ (agent.lost).sessionId;
+  assert.equal(agent.comments[0].status, 'failed');
+  delete process.env.FAKE_ACP_EXIT;
+  agent.retry({ id: 1 });
+  await settle(agent);
+  assert.equal(agent.comments[0].status, 'done');
+  assert.equal(children.length, 2);
+  assert.deepEqual(log().map(c => c.method), ['initialize', 'session/new', 'session/set_mode', 'session/prompt', 'initialize', 'session/new', 'session/set_mode', 'session/load', 'session/prompt']);
+  assert.equal(log().find(c => c.method === 'session/load')?.params.sessionId, failed);
+  assert.equal(agent.sessionId, failed);
+});
+
+test('a retry resumes the failed session over a session that answered nothing', async t => {
+  const { agent, children, log } = adapterAgent(t, { FAKE_ACP_EXIT: 'session/prompt' });
+  agent.add({ comment: 'Fix it.', page, quote: null });
+  await settle(agent);
+  await waitFor(() => !!agent.lost);
+  const failed = /** @type {{ sessionId: string }} */ (agent.lost).sessionId;
+  delete process.env.FAKE_ACP_EXIT;
+  // Opening the panel starts a session before the reviewer presses Retry.
+  await agent.ensureSession();
+  assert.equal(children.length, 2);
+  assert.notEqual(agent.sessionId, failed);
+  agent.retry({ id: 1 });
+  await settle(agent);
+  assert.equal(agent.comments[0].status, 'done');
+  // The session the panel started is replaced, so no adapter is started for the retry.
+  assert.equal(children.length, 2);
+  assert.equal(log().find(c => c.method === 'session/load')?.params.sessionId, failed);
+  assert.equal(agent.sessionId, failed);
+});
+
+test('a retry after switching agents starts a new session, since the other agent cannot resume it', async t => {
+  const { agent, log } = adapterAgent(t, { FAKE_ACP_EXIT: 'session/prompt' });
+  agent.add({ comment: 'Fix it.', page, quote: null });
+  await settle(agent);
+  delete process.env.FAKE_ACP_EXIT;
+  agent.setAgent('opencode');
+  /** @type {any} */ (agent).adapterProcess = () => ({ command: process.execPath, args: [fakeAdapter], env: process.env });
+  agent.retry({ id: 1 });
+  await settle(agent);
+  assert.equal(agent.comments[0].status, 'done');
+  assert.equal(log().some(c => c.method === 'session/load'), false);
 });
 
 test('a finished comment commits the files it changed with the comment as its message', async t => {

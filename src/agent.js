@@ -161,6 +161,14 @@ export class CommentAgent {
   /** @type {Promise<string> | null} */
   starting = null;
   generation = 0;
+  /** Whether the running adapter can resume a session that ended. */
+  canLoad = false;
+  /** The session that the last connection lost, kept so a retry can resume its context. @type {{ agent: AgentId, sessionId: string } | null} */
+  lost = null;
+  /** Whether the running session has answered a comment. A session that has not is replaced by the one a retry resumes. */
+  prompted = false;
+  /** The comments that resume `lost` when they run. @type {Set<number>} */
+  resume = new Set();
   /** @type {CommentState[]} */
   comments = [];
   /** Open permission requests, oldest first; the panel shows the first. @type {(PermissionState & { resolve: (optionId: string | null) => void })[]} */
@@ -222,6 +230,9 @@ export class CommentAgent {
     this.configError = '';
     const child = this.child;
     this.resetSession();
+    // Another agent cannot resume this session.
+    this.lost = null;
+    this.resume.clear();
     child?.kill();
   }
 
@@ -233,6 +244,9 @@ export class CommentAgent {
     // The next start must not wait for a start that the restart has replaced.
     this.starting = null;
     this.resetSession();
+    // A restart is the reviewer asking for a fresh context, so a retry must not bring the old one back.
+    this.lost = null;
+    this.resume.clear();
     child?.kill();
     void this.ensureSession().catch(error => {
       this.logger.warn(`Could not restart the agent: ${error instanceof Error ? error.message : String(error)}`);
@@ -362,11 +376,27 @@ export class CommentAgent {
     if (comment.status === 'queued') {
       comment.status = 'cancelled';
       this.images.delete(id);
+      this.resume.delete(id);
       this.emit();
     } else if (comment === this.current && this.conn && this.sessionId) {
       for (const p of [...this.permissions]) p.resolve(null);
       void this.conn.agent.notify('session/cancel', { sessionId: this.sessionId });
     }
+  }
+
+  /**
+   * Queues a failed comment again. It waits for the comment that runs, and its run resumes the session that failed,
+   * so the agent keeps the earlier comments' context. Files that the failed run changed stay this comment's edits.
+   * @param {{ id: number }} target
+   */
+  retry({ id }) {
+    const comment = this.comments.find(c => c.id === id);
+    if (!comment || comment.status !== 'failed') return;
+    comment.reply = '';
+    comment.status = 'queued';
+    this.resume.add(id);
+    this.emit();
+    void this.pump();
   }
 
   /**
@@ -397,7 +427,7 @@ export class CommentAgent {
     const images = this.images.get(next.id) ?? [];
     this.images.delete(next.id);
     try {
-      const sessionId = await this.ensureSession();
+      const sessionId = await this.ensureSession({ resume: this.resume.delete(next.id) });
       await this.applyPendingConfig(sessionId);
       next.activity = '';
       this.replyClosed = false;
@@ -409,6 +439,7 @@ export class CommentAgent {
       // Images come before the text about them.
       prompt.push(...images.map(({ data, mimeType }) => ({ type: /** @type {const} */ ('image'), data, mimeType })));
       prompt.push({ type: 'text', text: this.prompts.get(next.id) ?? next.comment });
+      this.prompted = true;
       const result = await /** @type {import('@agentclientprotocol/sdk').ClientConnection} */ (this.conn).agent.request('session/prompt', { sessionId, prompt });
       if (result.stopReason === 'cancelled') {
         next.status = 'cancelled';
@@ -428,9 +459,18 @@ export class CommentAgent {
     void this.pump();
   }
 
-  /** @returns {Promise<string>} */
-  ensureSession() {
-    if (this.conn && this.sessionId) return Promise.resolve(this.sessionId);
+  /**
+   * @param {{ resume?: boolean }} [options] whether the run must resume the session that failed
+   * @returns {Promise<string>}
+   */
+  async ensureSession({ resume = false } = {}) {
+    // Only a session that answered no comment since the failure holds the context the retry wants;
+    // a newer session is the better one to keep.
+    if (resume && this.lost && this.lost.agent === this.agent && !this.prompted) {
+      const resumed = await this.resumeSession();
+      if (resumed) return resumed;
+    }
+    if (this.conn && this.sessionId) return this.sessionId;
     if (this.starting) return this.starting;
     const starting = this.startSession().finally(() => {
       // A restart clears this before the old start settles, and the old start must not clear the new one.
@@ -438,6 +478,33 @@ export class CommentAgent {
     });
     this.starting = starting;
     return starting;
+  }
+
+  /**
+   * Makes the connection hold the session that failed again, so the agent keeps the earlier comments' context.
+   * A start of its own is reused, so a retry never runs two adapters. An adapter that cannot resume keeps the session it started.
+   * @returns {Promise<string>}
+   */
+  async resumeSession() {
+    const lost = this.lost;
+    // One retry resumes the session; a later one runs in the session that this one leaves behind.
+    this.lost = null;
+    const current = await this.ensureSession();
+    const conn = this.conn;
+    if (!conn || !this.canLoad || this.sessionId === lost.sessionId) return current;
+    try {
+      const session = await conn.agent.request('session/load', { sessionId: lost.sessionId, cwd: this.root, mcpServers: [] });
+      this.sessionId = lost.sessionId;
+      this.prompted = false;
+      this.applied.clear();
+      this.updateOptions(session?.configOptions);
+      this.emit();
+      return this.sessionId;
+    } catch (error) {
+      this.logger.warn(`Could not resume the earlier session: ${failureText(error)}`);
+      // The connection it was loading on may have gone with it, and the next step starts a new one.
+      return this.conn && this.sessionId ? current : null;
+    }
   }
 
   /** @returns {Promise<string>} */
@@ -476,7 +543,8 @@ export class CommentAgent {
     this.conn = conn;
     const current = () => generation === this.generation;
     try {
-      await conn.agent.request('initialize', { protocolVersion: acp.PROTOCOL_VERSION, clientCapabilities: {} });
+      const initialized = await conn.agent.request('initialize', { protocolVersion: acp.PROTOCOL_VERSION, clientCapabilities: {} });
+      this.canLoad = !!initialized.agentCapabilities?.loadSession;
       if (!current()) throw new Error('Session was replaced');
       const session = await conn.agent.request('session/new', {
         cwd: this.root,
@@ -487,6 +555,7 @@ export class CommentAgent {
       this.updateOptions(session.configOptions);
       this.emit();
       this.sessionId = session.sessionId;
+      this.prompted = false;
       // In Claude's auto mode a classifier reviews tool calls in place of a prompt and blocks the risky ones.
       // A permission request that still reaches the client shows in the panel.
       if (this.agent === 'claude') await conn.agent.request('session/set_mode', { sessionId: session.sessionId, modeId: 'auto' });
@@ -506,12 +575,16 @@ export class CommentAgent {
   }
 
   resetSession() {
+    // The session that this connection loses is kept, so a retry can resume its context.
+    if (this.sessionId) this.lost = { agent: this.agent, sessionId: this.sessionId };
     this.generation++;
     for (const p of [...this.permissions]) p.resolve(null);
     this.conn?.close(new Error('Agent exited'));
     this.conn = null;
     this.sessionId = null;
     this.child = null;
+    this.canLoad = false;
+    this.prompted = false;
     this.applied.clear();
     this.configError = '';
     this.sessionStatus = 'off';

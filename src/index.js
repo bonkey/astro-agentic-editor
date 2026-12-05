@@ -77,6 +77,7 @@ export function claudeComments({ instructions, screenshot = 'none', agent = 'cla
         toolbar.on('claude-comments:add', data => current.add(/** @type {import('./agent.js').NewComment} */ (data)));
         toolbar.on('claude-comments:permission', data => current.answerPermission(/** @type {{ id: number, optionId: string | null }} */ (data)));
         toolbar.on('claude-comments:cancel', data => current.cancel(/** @type {{ id: number }} */ (data)));
+        toolbar.on('claude-comments:retry', data => current.retry(/** @type {{ id: number }} */ (data)));
       },
       'astro:server:done': () => {
         store.claudeCommentsAgent?.dispose();

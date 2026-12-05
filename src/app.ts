@@ -516,7 +516,11 @@ export default defineToolbarApp({
           return `
           <li class="${c.status}">
             <div class="meta"><span class="badge">${badge}</span><span class="path">${escape(c.path)}</span>${
-              c.status === 'queued' || c.status === 'working' ? `<button class="link" data-cancel="${c.id}">Cancel</button>` : ''
+              c.status === 'queued' || c.status === 'working'
+                ? `<button class="link" data-cancel="${c.id}">Cancel</button>`
+                : c.status === 'failed'
+                  ? `<button class="link" data-retry="${c.id}">Retry</button>`
+                  : ''
             }</div>
             ${c.quote ? `<p class="quoted">“${escape(c.quote)}”</p>` : ''}
             <p>${escape(c.comment)}</p>
@@ -609,8 +613,11 @@ export default defineToolbarApp({
       if (button && state.permission) server.send('claude-comments:permission', { id: state.permission.id, optionId: button.dataset.option });
     });
     list.addEventListener('click', event => {
-      const button = (event.target as Element).closest<HTMLButtonElement>('button[data-cancel]');
-      if (button) server.send('claude-comments:cancel', { id: Number(button.dataset.cancel) });
+      const target = event.target as Element;
+      const cancel = target.closest<HTMLButtonElement>('button[data-cancel]');
+      if (cancel) return server.send('claude-comments:cancel', { id: Number(cancel.dataset.cancel) });
+      const retry = target.closest<HTMLButtonElement>('button[data-retry]');
+      if (retry) server.send('claude-comments:retry', { id: Number(retry.dataset.retry) });
     });
 
     // While the panel is open, selecting text on the page replaces the quote.

@@ -99,17 +99,37 @@ function failureText(error) {
   return `${message}: ${cause.length > MAX_CAUSE ? `${cause.slice(0, MAX_CAUSE - 1)}…` : cause}`;
 }
 
+/** The prefix that marks a commit as an edit the comment panel made. */
+const COMMIT_PREFIX = '[agentic-edit]';
+/** The longest subject, in characters, that a commit gets. */
+const MAX_SUBJECT = 72;
+
 /**
- * Commits the files that a comment changed, in one commit named after the comment.
+ * The one-line subject of a comment's commit: the agent's closing summary, or the comment's first line when the agent gave none.
+ * @param {string} reply
+ * @param {string} comment
+ */
+function commitSubject(reply, comment) {
+  const line = [reply, comment]
+    .flatMap(text => text.split('\n'))
+    .map(text => text.replace(/^(?:#{1,6}|[-*+>])\s+/, '').replace(/\s+/g, ' ').trim())
+    .find(Boolean) ?? '';
+  const room = MAX_SUBJECT - COMMIT_PREFIX.length - 1;
+  const summary = line.length > room ? `${line.slice(0, room - 1)}…` : line;
+  return `${COMMIT_PREFIX} ${summary}`;
+}
+
+/**
+ * Commits the files that a comment changed, in one commit summarising the agent's reply.
  * A project that is not a git repository gets no commit.
  * @param {string} root
  * @param {string[]} files paths relative to `root`
- * @param {string} comment
+ * @param {string} subject
  * @param {string} path the page the comment is about
  * @param {string} quote
  * @returns {string | null} the new commit's short hash, or null when the files have nothing to commit
  */
-function commitChanges(root, files, comment, path, quote) {
+function commitChanges(root, files, subject, path, quote) {
   if (!files.length) return null;
   const git = (/** @type {string[]} */ args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' });
   try {
@@ -120,10 +140,8 @@ function commitChanges(root, files, comment, path, quote) {
   git(['add', '-A', '--', ...files]);
   // An edit that ends where it started leaves nothing staged.
   if (!git(['diff', '--cached', '--name-only', '-z', '--', ...files])) return null;
-  // The first line is the subject, and the rest of the comment goes below it as the body.
-  const [subject = '', ...rest] = comment.split('\n');
-  const body = [rest.join('\n').trim(), `Page: ${path}`, ...(quote ? [`Quote: ${quote}`] : [])].filter(Boolean).join('\n\n');
-  git(['commit', '--quiet', '-m', subject.trim(), '-m', body, '--', ...files]);
+  const body = [`Page: ${path}`, ...(quote ? [`Quote: ${quote}`] : [])].join('\n\n');
+  git(['commit', '--quiet', '-m', subject, '-m', body, '--', ...files]);
   return git(['rev-parse', '--short', 'HEAD']).trim();
 }
 
@@ -406,7 +424,7 @@ export class CommentAgent {
   commit(comment) {
     const files = comment.files.filter(file => file && !file.startsWith('/') && !file.split('/').includes('..'));
     try {
-      const hash = commitChanges(this.root, files, comment.comment, comment.path, comment.quote);
+      const hash = commitChanges(this.root, files, commitSubject(comment.reply, comment.comment), comment.path, comment.quote);
       if (hash) this.logger.info(`Committed the comment's changes as ${hash}`);
     } catch (error) {
       this.logger.warn(`Could not commit the comment's changes: ${failureText(error)}`);

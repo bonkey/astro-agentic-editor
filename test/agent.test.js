@@ -728,7 +728,7 @@ test('a retry after switching agents starts a new session, since the other agent
   assert.equal(log().some(c => c.method === 'session/load'), false);
 });
 
-test('a finished comment commits the files it changed with the comment as its message', async t => {
+test('a finished comment commits the files it changed with a prefixed one-line summary', async t => {
   const repo = mkdtempSync(join(tmpdir(), 'astro-agentic-editor-repo-'));
   t.after(() => rmSync(repo, { recursive: true, force: true }));
   /** @param {string[]} args */
@@ -743,29 +743,40 @@ test('a finished comment commits the files it changed with the comment as its me
 
   const { agent } = adapterAgent(t, {}, repo);
   const ensureSession = agent.ensureSession.bind(agent);
-  let write = true;
+  let edit = 'new\n';
+  let reply = '';
   agent.ensureSession = async () => {
     const sessionId = await ensureSession();
     /** @type {any} */ (agent.conn).agent.request = async () => {
-      if (write) {
-        writeFileSync(join(repo, 'page.astro'), 'new\n');
+      if (edit) {
+        writeFileSync(join(repo, 'page.astro'), edit);
         agent.fileChanged(join(repo, 'page.astro'));
       }
+      /** @type {any} */ (agent.current).reply = reply;
       return { stopReason: 'end_turn' };
     };
     return sessionId;
   };
 
   const quote = { text: 'old', context: 'old', heading: 'Intro', source: 'src/pages/page.astro:1:1' };
+  reply = 'Rewrote the intro in `page.astro`.';
   agent.add({ comment: 'Make the page new.\nAnd keep it short.', page, quote });
   await settle(agent);
   assert.equal(agent.comments[0].status, 'done');
-  assert.equal(git(['log', '-1', '--format=%B']).trim(), 'Make the page new.\n\nAnd keep it short.\n\nPage: /posts/hello/\n\nQuote: old');
+  assert.equal(git(['log', '-1', '--format=%B']).trim(), '[agentic-edit] Rewrote the intro in `page.astro`.\n\nPage: /posts/hello/\n\nQuote: old');
   assert.equal(git(['status', '--porcelain']).trim(), '');
 
+  // Without a reply, the subject falls back to the comment's first line, and the rest of the comment stays out of the message.
+  edit = 'newer\n';
+  reply = '';
+  agent.add({ comment: 'Tidy the heading.\nWith more detail than a subject needs.', page, quote: null });
+  await settle(agent);
+  assert.equal(git(['log', '-1', '--format=%s']).trim(), '[agentic-edit] Tidy the heading.');
+  assert.equal(git(['log', '-1', '--format=%B']).includes('more detail'), false);
+
   // A comment that changes no file makes no commit.
-  write = false;
+  edit = '';
   agent.add({ comment: 'Just a question.', page, quote: null });
   await settle(agent);
-  assert.equal(git(['log', '--format=%s']).trim().split('\n').length, 2);
+  assert.equal(git(['log', '--format=%s']).trim().split('\n').length, 3);
 });

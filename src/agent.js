@@ -100,6 +100,34 @@ function failureText(error) {
 }
 
 /**
+ * Commits the files that a comment changed, in one commit named after the comment.
+ * A project that is not a git repository gets no commit.
+ * @param {string} root
+ * @param {string[]} files paths relative to `root`
+ * @param {string} comment
+ * @param {string} path the page the comment is about
+ * @param {string} quote
+ * @returns {string | null} the new commit's short hash, or null when the files have nothing to commit
+ */
+function commitChanges(root, files, comment, path, quote) {
+  if (!files.length) return null;
+  const git = (/** @type {string[]} */ args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' });
+  try {
+    git(['rev-parse', '--is-inside-work-tree']);
+  } catch {
+    return null;
+  }
+  git(['add', '-A', '--', ...files]);
+  // An edit that ends where it started leaves nothing staged.
+  if (!git(['diff', '--cached', '--name-only', '-z', '--', ...files])) return null;
+  // The first line is the subject, and the rest of the comment goes below it as the body.
+  const [subject = '', ...rest] = comment.split('\n');
+  const body = [rest.join('\n').trim(), `Page: ${path}`, ...(quote ? [`Quote: ${quote}`] : [])].filter(Boolean).join('\n\n');
+  git(['commit', '--quiet', '-m', subject.trim(), '-m', body, '--', ...files]);
+  return git(['rev-parse', '--short', 'HEAD']).trim();
+}
+
+/**
  * @param {string} override the environment variable that names a binary to use
  * @param {string} command the binary to look for on PATH
  * @returns {string | undefined}
@@ -341,6 +369,20 @@ export class CommentAgent {
     }
   }
 
+  /**
+   * Commits the files that a finished comment changed. A file outside the repository is left out.
+   * @param {CommentState} comment
+   */
+  commit(comment) {
+    const files = comment.files.filter(file => file && !file.startsWith('/') && !file.split('/').includes('..'));
+    try {
+      const hash = commitChanges(this.root, files, comment.comment, comment.path, comment.quote);
+      if (hash) this.logger.info(`Committed the comment's changes as ${hash}`);
+    } catch (error) {
+      this.logger.warn(`Could not commit the comment's changes: ${failureText(error)}`);
+    }
+  }
+
   async pump() {
     if (this.current) return;
     const next = this.comments.find(c => c.status === 'queued');
@@ -374,6 +416,7 @@ export class CommentAgent {
         const read = readAwaiting(next.reply);
         next.reply = read.reply;
         next.status = read.awaiting ? 'awaiting' : 'done';
+        this.commit(next);
       }
     } catch (error) {
       next.status = 'failed';

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -323,8 +324,9 @@ after(() => rmSync(fakeDir, { recursive: true, force: true }));
  * Returns the states sent to the panel, the logged warnings and every adapter process the agent started.
  * @param {import('node:test').TestContext} t
  * @param {Record<string, string>} env
+ * @param {string} [root]
  */
-function adapterAgent(t, env = {}) {
+function adapterAgent(t, env = {}, root = fakeDir) {
   /** @type {import('../src/agent.js').PanelState[]} */
   const states = [];
   /** @type {string[]} */
@@ -332,7 +334,7 @@ function adapterAgent(t, env = {}) {
   /** @type {import('node:child_process').ChildProcess[]} */
   const children = [];
   const agent = new CommentAgent({
-    root: fakeDir,
+    root,
     adapter: fakeAdapter,
     logger: /** @type {any} */ ({ info() {}, warn: (/** @type {string} */ m) => warnings.push(m) }),
     onChange: state => states.push(JSON.parse(JSON.stringify(state))),
@@ -597,4 +599,46 @@ test('a restart leaves a running comment alone', async t => {
   assert.equal(children.length, 1);
   assert.equal(agent.sessionStatus, 'ready');
   agent.current = null;
+});
+
+test('a finished comment commits the files it changed with the comment as its message', async t => {
+  const repo = mkdtempSync(join(tmpdir(), 'astro-claude-comments-repo-'));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  /** @param {string[]} args */
+  const git = args => execFileSync('git', args, { cwd: repo, encoding: 'utf8' });
+  git(['init', '--quiet']);
+  git(['config', 'user.email', 'test@example.com']);
+  git(['config', 'user.name', 'Test']);
+  git(['config', 'commit.gpgsign', 'false']);
+  writeFileSync(join(repo, 'page.astro'), 'old\n');
+  git(['add', '.']);
+  git(['commit', '--quiet', '-m', 'Initial']);
+
+  const { agent } = adapterAgent(t, {}, repo);
+  const ensureSession = agent.ensureSession.bind(agent);
+  let write = true;
+  agent.ensureSession = async () => {
+    const sessionId = await ensureSession();
+    /** @type {any} */ (agent.conn).agent.request = async () => {
+      if (write) {
+        writeFileSync(join(repo, 'page.astro'), 'new\n');
+        agent.fileChanged(join(repo, 'page.astro'));
+      }
+      return { stopReason: 'end_turn' };
+    };
+    return sessionId;
+  };
+
+  const quote = { text: 'old', context: 'old', heading: 'Intro', source: 'src/pages/page.astro:1:1' };
+  agent.add({ comment: 'Make the page new.\nAnd keep it short.', page, quote });
+  await settle(agent);
+  assert.equal(agent.comments[0].status, 'done');
+  assert.equal(git(['log', '-1', '--format=%B']).trim(), 'Make the page new.\n\nAnd keep it short.\n\nPage: /posts/hello/\n\nQuote: old');
+  assert.equal(git(['status', '--porcelain']).trim(), '');
+
+  // A comment that changes no file makes no commit.
+  write = false;
+  agent.add({ comment: 'Just a question.', page, quote: null });
+  await settle(agent);
+  assert.equal(git(['log', '--format=%s']).trim().split('\n').length, 2);
 });

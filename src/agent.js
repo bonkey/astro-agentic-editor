@@ -532,7 +532,7 @@ export class CommentAgent {
       this.resetSession();
     });
 
-    const app = acp.client({ name: 'astro-claude-comments' })
+    const app = acp.client({ name: 'astro-agentic-editor' })
       .onRequest('session/request_permission', ({ params }) => this.askPermission(params))
       .onNotification('session/update', ({ params }) => this.onUpdate(params));
     if (!child.stdin || !child.stdout) throw new Error(`${name} did not start`);

@@ -1,12 +1,12 @@
-# astro-claude-comments
+# astro-agentic-editor
 
 An [Astro](https://astro.build/) dev toolbar app. Comment on a page of your running dev site, with or without selected text, and a Claude Code or [OpenCode](https://opencode.ai/) session edits the source while you watch the page reload. Both run as [Agent Client Protocol](https://agentclientprotocol.com/) (ACP) agents, and you can switch between them in the panel.
 
-![The Comment to Claude panel with a quoted passage and a draft comment](docs/panel.png)
+![The panel with a quoted passage and a draft comment](docs/panel.png)
 
 ## How it works
 
-1. Open **Comment to Claude** in the dev toolbar. Text you selected on the page becomes the quote and stays highlighted. With nothing selected, the comment is about the whole page.
+1. Open **Agentic Editor** in the dev toolbar. The panel's header names the agent it sends to. Text you selected on the page becomes the quote and stays highlighted. With nothing selected, the comment is about the whole page.
 2. While the panel is open, selecting other text replaces the quote. The × on the quote drops it.
 3. Pick a screenshot in the menu next to **Send**: **No screenshot**, **Visible area**, or **Whole page**. The choice lasts until you close the browser tab.
 4. In the row under the textarea, pick **Agent** (Claude or OpenCode), **Model** and **Reasoning**, the model's effort level. Opening the panel starts the selected agent so its menus fill; the model and reasoning choices apply from the next comment on. Each agent keeps its own choices in this browser, and switching agents stops the old session.
@@ -43,22 +43,22 @@ Tested with Astro 7.4.14, Claude Code 2.1.335 and OpenCode 2.3.2 on macOS.
 Install the package from GitHub:
 
 ```bash
-bun add -d github:bonkey/astro-claude-comments
+bun add -d github:bonkey/astro-agentic-editor
 ```
 
 ```bash
-npm install -D github:bonkey/astro-claude-comments
+npm install -D github:bonkey/astro-agentic-editor
 ```
 
 Add the integration to `astro.config.mjs`:
 
 ```js
 import { defineConfig } from 'astro/config';
-import claudeComments from 'astro-claude-comments';
+import agenticEditor from 'astro-agentic-editor';
 
 export default defineConfig({
   integrations: [
-    claudeComments({
+    agenticEditor({
       instructions: 'Posts are in src/content/posts/. Keep British spelling.',
     }),
   ],

@@ -15,76 +15,76 @@ function adapterPath() {
 }
 
 /**
- * Dev-only toolbar app: comment on the page, or on selected text, and a Claude Code session started over ACP applies the comment to the source.
+ * Dev-only toolbar app: comment on the page, or on selected text, and an ACP agent such as Claude Code or OpenCode applies the comment to the source.
  * `astro build` adds nothing, and the ACP code loads only when the dev server starts.
- * @param {import('./index.d.ts').ClaudeCommentsOptions} [options]
+ * @param {import('./index.d.ts').AgenticEditorOptions} [options]
  * @returns {import('astro').AstroIntegration}
  */
-export function claudeComments({ instructions, screenshot = 'none', agent = 'claude' } = {}) {
+export function agenticEditor({ instructions, screenshot = 'none', agent = 'claude' } = {}) {
   /** @type {URL} */
   let root;
   // A restart re-imports the config and calls this function again, so the running agent lives on globalThis,
   // where the next server can stop it.
-  const store = /** @type {{ claudeCommentsAgent?: import('./agent.js').CommentAgent }} */ (/** @type {unknown} */ (globalThis));
+  const store = /** @type {{ agenticEditorAgent?: import('./agent.js').CommentAgent }} */ (/** @type {unknown} */ (globalThis));
   return {
-    name: 'astro-claude-comments',
+    name: 'astro-agentic-editor',
     hooks: {
       'astro:config:setup': ({ command, config, addDevToolbarApp, updateConfig }) => {
         root = config.root;
         if (command !== 'dev') return;
         addDevToolbarApp({
-          id: 'claude-comments',
-          name: 'Comment to Claude',
+          id: 'agentic-editor',
+          name: 'Agentic Editor',
           icon: ICON,
           entrypoint: fileURLToPath(new URL('./app.ts', import.meta.url)),
         });
         // Bundles the panel's screenshot library at startup. For a linked package, Vite would otherwise find it when the panel loads and reload the page.
-        updateConfig({ vite: { optimizeDeps: { include: ['astro-claude-comments > modern-screenshot'] } } });
+        updateConfig({ vite: { optimizeDeps: { include: ['astro-agentic-editor > modern-screenshot'] } } });
       },
       'astro:server:setup': async ({ server, toolbar, logger }) => {
         // Astro re-imports only the config file on a restart; the query loads the current agent code each time.
         /** @type {typeof import('./agent.js')} */
         const { CommentAgent } = await import(`./agent.js?t=${Date.now()}`);
-        store.claudeCommentsAgent?.dispose();
+        store.agenticEditorAgent?.dispose();
         const current = new CommentAgent({
           root: fileURLToPath(root).replace(/\/$/, ''),
           adapter: adapterPath(),
           instructions,
           agent,
           logger,
-          onChange: state => toolbar.send('claude-comments:state', state),
+          onChange: state => toolbar.send('agentic-editor:state', state),
         });
-        store.claudeCommentsAgent = current;
-        // The dev server's watcher sees every edit, including one Claude makes with a shell command.
+        store.agenticEditorAgent = current;
+        // The dev server's watcher sees every edit, including one an agent makes with a shell command.
         server.watcher.on('all', (event, path) => {
           if (event === 'add' || event === 'change' || event === 'unlink') current.fileChanged(path);
         });
-        toolbar.on('claude-comments:hello', data => {
+        toolbar.on('agentic-editor:hello', data => {
           const hello = /** @type {{ agent?: import('./agent.js').AgentId, config?: import('./agent.js').ConfigChoice[] }} */ (data);
           if (hello.agent) current.setAgent(hello.agent);
           if (hello.config?.length) current.rememberConfigs(hello.config);
-          toolbar.send('claude-comments:config', { screenshot });
-          toolbar.send('claude-comments:state', current.state());
+          toolbar.send('agentic-editor:config', { screenshot });
+          toolbar.send('agentic-editor:state', current.state());
         });
         // Opening the panel starts the session, so the model and reasoning menus are ready before the first comment.
-        toolbar.on('claude-comments:prepare', () => {
+        toolbar.on('agentic-editor:prepare', () => {
           void current.ensureSession().catch(error => logger.warn(`Could not start the agent: ${error instanceof Error ? error.message : String(error)}`));
         });
-        toolbar.on('claude-comments:restart', () => current.restart());
-        toolbar.on('claude-comments:choices', data => current.rememberConfigs(/** @type {import('./agent.js').ConfigChoice[]} */ (data).config ?? []));
-        toolbar.on('claude-comments:agent', data => current.setAgent(/** @type {import('./agent.js').AgentId} */ (data).agent));
-        toolbar.on('claude-comments:config-option', data => current.setConfigOption(/** @type {import('./agent.js').ConfigChoice} */ (data)));
-        toolbar.on('claude-comments:add', data => current.add(/** @type {import('./agent.js').NewComment} */ (data)));
-        toolbar.on('claude-comments:permission', data => current.answerPermission(/** @type {{ id: number, optionId: string | null }} */ (data)));
-        toolbar.on('claude-comments:cancel', data => current.cancel(/** @type {{ id: number }} */ (data)));
-        toolbar.on('claude-comments:retry', data => current.retry(/** @type {{ id: number }} */ (data)));
+        toolbar.on('agentic-editor:restart', () => current.restart());
+        toolbar.on('agentic-editor:choices', data => current.rememberConfigs(/** @type {import('./agent.js').ConfigChoice[]} */ (data).config ?? []));
+        toolbar.on('agentic-editor:agent', data => current.setAgent(/** @type {import('./agent.js').AgentId} */ (data).agent));
+        toolbar.on('agentic-editor:config-option', data => current.setConfigOption(/** @type {import('./agent.js').ConfigChoice} */ (data)));
+        toolbar.on('agentic-editor:add', data => current.add(/** @type {import('./agent.js').NewComment} */ (data)));
+        toolbar.on('agentic-editor:permission', data => current.answerPermission(/** @type {{ id: number, optionId: string | null }} */ (data)));
+        toolbar.on('agentic-editor:cancel', data => current.cancel(/** @type {{ id: number }} */ (data)));
+        toolbar.on('agentic-editor:retry', data => current.retry(/** @type {{ id: number }} */ (data)));
       },
       'astro:server:done': () => {
-        store.claudeCommentsAgent?.dispose();
-        delete store.claudeCommentsAgent;
+        store.agenticEditorAgent?.dispose();
+        delete store.agenticEditorAgent;
       },
     },
   };
 }
 
-export default claudeComments;
+export default agenticEditor;

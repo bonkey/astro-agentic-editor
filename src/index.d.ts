@@ -1,8 +1,8 @@
 import type { AstroIntegration } from 'astro';
 
-export interface ClaudeCommentsOptions {
+export interface AgenticEditorOptions {
   /**
-   * Text added to the end of Claude's system prompt, such as where the site's pages and posts live
+   * Text added to the end of the agent's system prompt, such as where the site's pages and posts live
    * or rules for edits.
    */
   instructions?: string;
@@ -19,7 +19,7 @@ export interface ClaudeCommentsOptions {
   agent?: 'claude' | 'opencode';
 }
 
-/** Adds the Comment to Claude app to the dev toolbar of `astro dev`. Builds are unchanged. */
-export function claudeComments(options?: ClaudeCommentsOptions): AstroIntegration;
+/** Adds the Agentic Editor app to the dev toolbar of `astro dev`. Builds are unchanged. */
+export function agenticEditor(options?: AgenticEditorOptions): AstroIntegration;
 
-export default claudeComments;
+export default agenticEditor;

@@ -316,7 +316,7 @@ createInterface({ input: process.stdin }).on('line', line => {
   } else send({ id, result: results[method] ?? {} });
 });
 `;
-const fakeDir = mkdtempSync(join(tmpdir(), 'astro-claude-comments-'));
+const fakeDir = mkdtempSync(join(tmpdir(), 'astro-agentic-editor-'));
 const fakeAdapter = join(fakeDir, 'adapter.mjs');
 writeFileSync(fakeAdapter, FAKE_ADAPTER);
 after(() => rmSync(fakeDir, { recursive: true, force: true }));
@@ -729,7 +729,7 @@ test('a retry after switching agents starts a new session, since the other agent
 });
 
 test('a finished comment commits the files it changed with the comment as its message', async t => {
-  const repo = mkdtempSync(join(tmpdir(), 'astro-claude-comments-repo-'));
+  const repo = mkdtempSync(join(tmpdir(), 'astro-agentic-editor-repo-'));
   t.after(() => rmSync(repo, { recursive: true, force: true }));
   /** @param {string[]} args */
   const git = args => execFileSync('git', args, { cwd: repo, encoding: 'utf8' });

@@ -32,16 +32,16 @@ type Draft = { comment: string; quote: Quote | null };
 /** Docked to a side of the window, at a position the reviewer dragged it to, or, when null, at the toolbar's placement. */
 type Layout = { dock: 'left' | 'right' } | { left: number; top: number } | null;
 
-const HIGHLIGHT = 'claude-comment-quote';
-const OPEN_KEY = 'claude-comments:open';
-const READ_KEY = 'claude-comments:read';
-const SHOW_FINISHED_KEY = 'claude-comments:show-finished';
-const SCREENSHOT_KEY = 'claude-comments:screenshot';
-const AGENT_KEY = 'claude-comments:agent';
-const configKey = (agent: AgentId) => `claude-comments:config:${agent}`;
-const LAYOUT_KEY = 'claude-comments:layout';
-const SENT_KEY = 'claude-comments:sent';
-const draftKey = () => `claude-comments:draft:${location.pathname}`;
+const HIGHLIGHT = 'agentic-editor-quote';
+const OPEN_KEY = 'agentic-editor:open';
+const READ_KEY = 'agentic-editor:read';
+const SHOW_FINISHED_KEY = 'agentic-editor:show-finished';
+const SCREENSHOT_KEY = 'agentic-editor:screenshot';
+const AGENT_KEY = 'agentic-editor:agent';
+const configKey = (agent: AgentId) => `agentic-editor:config:${agent}`;
+const LAYOUT_KEY = 'agentic-editor:layout';
+const SENT_KEY = 'agentic-editor:sent';
+const draftKey = () => `agentic-editor:draft:${location.pathname}`;
 /** Whole-page screenshots stop after this many viewport-height slices. */
 const MAX_SLICES = 4;
 /** The longest image edge that Claude reads without downscaling. */
@@ -554,7 +554,7 @@ export default defineToolbarApp({
       }
       sent.push({ comment, path: location.pathname, after: state.comments.at(-1)?.id ?? 0 });
       sessionStorage.setItem(SENT_KEY, JSON.stringify(sent));
-      server.send('claude-comments:add', {
+      server.send('agentic-editor:add', {
         comment,
         quote: sentQuote,
         page: { path: location.pathname, title: document.title, section: sectionInView() },
@@ -584,9 +584,9 @@ export default defineToolbarApp({
     agentMode.addEventListener('change', () => {
       const agent: AgentId = agentMode.value === 'opencode' ? 'opencode' : 'claude';
       localStorage.setItem(AGENT_KEY, agent);
-      server.send('claude-comments:agent', { agent });
-      server.send('claude-comments:choices', { config: configChoices(agent) });
-      server.send('claude-comments:prepare', {});
+      server.send('agentic-editor:agent', { agent });
+      server.send('agentic-editor:choices', { config: configChoices(agent) });
+      server.send('agentic-editor:prepare', {});
     });
     /** @param {HTMLSelectElement} select @param {string} configId */
     const configChanged = (select, configId) => {
@@ -594,11 +594,11 @@ export default defineToolbarApp({
       const saved = readConfig(agent);
       saved[configId] = select.value;
       localStorage.setItem(configKey(agent), JSON.stringify(saved));
-      server.send('claude-comments:config-option', { configId, value: select.value });
+      server.send('agentic-editor:config-option', { configId, value: select.value });
     };
     modelMode.addEventListener('change', () => configChanged(modelMode, 'model'));
     effortMode.addEventListener('change', () => configChanged(effortMode, 'effort'));
-    restartButton.addEventListener('click', () => server.send('claude-comments:restart', {}));
+    restartButton.addEventListener('click', () => server.send('agentic-editor:restart', {}));
     showFinishedButton.addEventListener('click', () => {
       showFinished = !showFinished;
       if (showFinished) sessionStorage.setItem(SHOW_FINISHED_KEY, '1');
@@ -610,14 +610,14 @@ export default defineToolbarApp({
     $<HTMLButtonElement>('.x').addEventListener('click', dropQuote);
     permissionBox.addEventListener('click', event => {
       const button = (event.target as Element).closest<HTMLButtonElement>('button[data-option]');
-      if (button && state.permission) server.send('claude-comments:permission', { id: state.permission.id, optionId: button.dataset.option });
+      if (button && state.permission) server.send('agentic-editor:permission', { id: state.permission.id, optionId: button.dataset.option });
     });
     list.addEventListener('click', event => {
       const target = event.target as Element;
       const cancel = target.closest<HTMLButtonElement>('button[data-cancel]');
-      if (cancel) return server.send('claude-comments:cancel', { id: Number(cancel.dataset.cancel) });
+      if (cancel) return server.send('agentic-editor:cancel', { id: Number(cancel.dataset.cancel) });
       const retry = target.closest<HTMLButtonElement>('button[data-retry]');
-      if (retry) server.send('claude-comments:retry', { id: Number(retry.dataset.retry) });
+      if (retry) server.send('agentic-editor:retry', { id: Number(retry.dataset.retry) });
     });
 
     // While the panel is open, selecting text on the page replaces the quote.
@@ -629,7 +629,7 @@ export default defineToolbarApp({
       open = isOpen;
       if (isOpen) {
         // Starting here fills the model and reasoning menus before the first comment.
-        server.send('claude-comments:prepare', {});
+        server.send('agentic-editor:prepare', {});
         sessionStorage.setItem(OPEN_KEY, '1');
         app.toggleNotification({ state: false });
         // Opening the panel quotes the current selection; with none, the comment is about the whole page.
@@ -657,13 +657,13 @@ export default defineToolbarApp({
       renderState();
     });
 
-    server.on<{ screenshot: string }>('claude-comments:config', ({ screenshot }) => {
+    server.on<{ screenshot: string }>('agentic-editor:config', ({ screenshot }) => {
       if (sessionStorage.getItem(SCREENSHOT_KEY)) return;
       screenshotMode.value = screenshot;
       // An unknown value selects no option.
       if (!screenshotMode.value) screenshotMode.value = 'none';
     });
-    server.on<PanelState>('claude-comments:state', next => {
+    server.on<PanelState>('agentic-editor:state', next => {
       const readCount = read.size;
       for (const c of next.comments) {
         const before = seen.get(c.id);
@@ -698,7 +698,7 @@ export default defineToolbarApp({
         app.toggleState({ state: true });
       }
     });
-    server.send('claude-comments:hello', { agent: state.agent, config: configChoices(state.agent) });
+    server.send('agentic-editor:hello', { agent: state.agent, config: configChoices(state.agent) });
 
     renderQuote();
     renderState();

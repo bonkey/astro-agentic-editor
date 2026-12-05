@@ -1,16 +1,16 @@
 {
-  "name": "astro-claude-comments",
+  "name": "astro-agentic-editor",
   "version": "0.7.0",
-  "description": "Comment on a page of your Astro dev site, with or without selected text, and Claude Code edits the source.",
+  "description": "Comment on a page of your Astro dev site, with or without selected text, and an ACP agent such as Claude Code or OpenCode edits the source.",
   "type": "module",
   "license": "MIT",
   "author": "Daniel Bauke",
-  "homepage": "https://github.com/bonkey/astro-claude-comments#readme",
+  "homepage": "https://github.com/bonkey/astro-agentic-editor#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/bonkey/astro-claude-comments.git"
+    "url": "git+https://github.com/bonkey/astro-agentic-editor.git"
   },
-  "keywords": ["astro-integration", "withastro", "astro", "dev-toolbar", "claude-code", "acp"],
+  "keywords": ["astro-integration", "withastro", "astro", "dev-toolbar", "acp", "claude-code", "opencode"],
   "exports": {
     ".": {
       "types": "./src/index.d.ts",

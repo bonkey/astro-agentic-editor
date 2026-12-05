@@ -240,7 +240,7 @@ const STYLE = `
   button:disabled { opacity: .5; cursor: default; }
   button.x, button.close { background: none; border: none; color: #9a9ca5; padding: 0 2px; font-size: 14px; line-height: 1; }
   select { font: inherit; font-size: 12px; border-radius: 6px; border: 1px solid #343841; background: #232630; color: #fff; padding: 3px 4px; }
-  .settings { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 10px; }
+  .settings { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 10px; font-size: 12px; }
   .settings label { display: inline-flex; align-items: center; gap: 4px; }
   select.model { max-width: 190px; }
   select.effort { max-width: 92px; }

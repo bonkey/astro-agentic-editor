@@ -1,6 +1,6 @@
 {
   "name": "astro-agentic-editor",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "Comment on a page of your Astro dev site, with or without selected text, and an ACP agent such as Claude Code or OpenCode edits the source.",
   "type": "module",
   "license": "MIT",

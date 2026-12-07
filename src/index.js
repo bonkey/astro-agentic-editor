@@ -23,6 +23,10 @@ function adapterPath() {
 export function agenticEditor({ instructions, screenshot = 'none', agent = 'claude' } = {}) {
   /** @type {URL} */
   let root;
+  /** @type {string} */
+  let srcDir;
+  /** @type {string} */
+  let base;
   // A restart re-imports the config and calls this function again, so the running agent lives on globalThis,
   // where the next server can stop it.
   const store = /** @type {{ agenticEditorAgent?: import('./agent.js').CommentAgent }} */ (/** @type {unknown} */ (globalThis));
@@ -31,6 +35,8 @@ export function agenticEditor({ instructions, screenshot = 'none', agent = 'clau
     hooks: {
       'astro:config:setup': ({ command, config, addDevToolbarApp, updateConfig }) => {
         root = config.root;
+        srcDir = fileURLToPath(config.srcDir).replace(/\/$/, '');
+        base = config.base;
         if (command !== 'dev') return;
         addDevToolbarApp({
           id: 'agentic-editor',
@@ -48,6 +54,8 @@ export function agenticEditor({ instructions, screenshot = 'none', agent = 'clau
         store.agenticEditorAgent?.dispose();
         const current = new CommentAgent({
           root: fileURLToPath(root).replace(/\/$/, ''),
+          srcDir,
+          base,
           adapter: adapterPath(),
           instructions,
           agent,

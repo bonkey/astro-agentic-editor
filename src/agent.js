@@ -1,11 +1,21 @@
 // @ts-check
 import { execFileSync, spawn } from 'node:child_process';
+import { join } from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import * as acp from '@agentclientprotocol/sdk';
+import { pageSources } from './source.js';
 
 /**
  * @typedef {{ text: string, context: string, heading: string, source: string }} Quote
- * @typedef {{ path: string, title: string, section: string }} PageInfo
+ * @typedef {{ level: number, text: string }} PageHeading
+ * @typedef {{
+ *   path: string,
+ *   title: string,
+ *   section: string,
+ *   url?: string,
+ *   headings?: PageHeading[],
+ *   sectionSource?: string
+ * }} PageInfo
  * @typedef {{ data: string, mimeType: string, label: string }} Screenshot
  * @typedef {{ comment: string, page: PageInfo, quote: Quote | null, screenshots?: Screenshot[], config?: ConfigChoice[] }} NewComment
  * @typedef {'queued' | 'working' | 'awaiting' | 'done' | 'failed' | 'cancelled'} Status
@@ -24,7 +34,10 @@ const AGENT_NAMES = { claude: 'Claude', opencode: 'OpenCode' };
 
 const SYSTEM_PROMPT = `You run behind the comment panel of this site's dev server. Each prompt is one comment that the reviewer left on a page of the running site. Apply it to the source files in this repository, then stop.
 
-- Quoted text is copied from the rendered page. The source can differ in markup, so search for its words. "Rendered inside" names the template that rendered the quote.
+- When the prompt names the page's route, page file or content file, start from them instead of searching the project for the page.
+- "Route file" is the file Astro uses to render the page. "Content file" holds the page's text when it comes from a content collection. Edit the content file for copy and the route file for layout or markup.
+- "Headings" lists the page's sections in order. "Section in view" is only where the reviewer had scrolled when they sent the comment.
+- Quoted text is copied from the rendered page. The source can differ in markup, so search for its words. "Rendered inside" names the template around the quote.
 - A comment with no quote is about the page, or about the section it names.
 - Screenshots, when attached, show the page as the reviewer saw it. A yellow outline marks the quoted text.
 - If the comment asks a question or is unclear, answer it without editing.
@@ -47,16 +60,31 @@ function readAwaiting(reply) {
   return { awaiting: kept.length !== lines.length, reply: kept.join('\n').trim() };
 }
 
-/** @param {NewComment} c */
-function formatPrompt(c) {
+/**
+ * @param {NewComment} c
+ * @param {ReturnType<typeof pageSources>} sources
+ */
+function formatPrompt(c, sources) {
   const lines = [`Page: ${c.page.path} (title: ${JSON.stringify(c.page.title)})`];
+  if (c.page.url) lines.push(`URL: ${c.page.url}`);
+  if (sources.route) {
+    const params = Object.entries(sources.params ?? {}).map(([name, value]) => `${name}: ${JSON.stringify(value)}`).join(', ');
+    lines.push(`Route: ${sources.route}${params ? ` (${params})` : ''}`);
+  }
+  if (sources.pageFile) lines.push(`Route file: ${sources.pageFile}`);
+  if (sources.contentFiles?.length) lines.push(`Content file: ${sources.contentFiles.join(', ')}`);
+  if (c.page.headings?.length) {
+    lines.push('Headings:');
+    lines.push(...c.page.headings.map(heading => `- h${heading.level} ${JSON.stringify(heading.text)}`));
+  }
   if (c.quote) {
     lines.push('', 'Quoted text:', '"""', c.quote.text, '"""');
     if (c.quote.context && c.quote.context !== c.quote.text) lines.push('', 'In this passage:', '"""', c.quote.context, '"""');
     if (c.quote.heading) lines.push('', `Section: ${JSON.stringify(c.quote.heading)}`);
     if (c.quote.source) lines.push(`Rendered inside: ${c.quote.source}`);
-  } else if (c.page.section) {
-    lines.push(`Section in view: ${JSON.stringify(c.page.section)}`);
+  } else {
+    if (c.page.section) lines.push(`Section in view: ${JSON.stringify(c.page.section)}`);
+    if (c.page.sectionSource) lines.push(`Section source: ${c.page.sectionSource}`);
   }
   if (c.screenshots?.length) lines.push('', 'Screenshots, in order:', ...c.screenshots.map((s, i) => `${i + 1}. ${s.label}`));
   lines.push('', 'Comment:', '"""', c.comment, '"""');
@@ -217,10 +245,12 @@ export class CommentAgent {
   nextPermissionId = 1;
 
   /**
-   * @param {{ root: string, adapter: string, instructions?: string, agent?: AgentId, logger: import('astro').AstroIntegrationLogger, onChange: (state: PanelState) => void }} options
+   * @param {{ root: string, srcDir?: string, base?: string, adapter: string, instructions?: string, agent?: AgentId, logger: import('astro').AstroIntegrationLogger, onChange: (state: PanelState) => void }} options
    */
-  constructor({ root, adapter, instructions, agent, logger, onChange }) {
+  constructor({ root, srcDir, base, adapter, instructions, agent, logger, onChange }) {
     this.root = root;
+    this.srcDir = srcDir ?? join(root, 'src');
+    this.base = base ?? '/';
     this.adapter = adapter;
     this.agent = agent === 'opencode' ? 'opencode' : 'claude';
     this.systemPrompt = instructions?.trim() ? `${SYSTEM_PROMPT}\n\n${instructions.trim()}` : SYSTEM_PROMPT;
@@ -367,7 +397,8 @@ export class CommentAgent {
       this.logger.warn('Left out screenshots that were not JPEG, PNG or WebP, over 5 MB, or after the fourth');
     }
     if (screenshots.length) this.images.set(id, screenshots);
-    this.prompts.set(id, formatPrompt({ ...input, comment, screenshots }));
+    const sources = pageSources({ root: this.root, srcDir: this.srcDir, base: this.base, pathname: input.page.path, title: input.page.title });
+    this.prompts.set(id, formatPrompt({ ...input, comment, screenshots }, sources));
     this.comments.push({
       id,
       comment,

@@ -11,10 +11,10 @@ An [Astro](https://astro.build/) dev toolbar app. Comment on a page of your runn
 3. Pick a screenshot in the menu next to **Send**: **No screenshot**, **Visible area**, or **Whole page**. The choice lasts until you close the browser tab.
 4. In the row under the textarea, pick **Agent** (Claude or OpenCode), **Model** and **Reasoning**, the model's effort level. Opening the panel starts the selected agent so its menus fill; the model and reasoning choices apply from the next comment on. Each agent keeps its own choices in this browser, and switching agents stops the old session.
 5. Press ⌘↩ (Ctrl+Enter) or **Send**. The comment goes to the selected agent over ACP, with:
-   - the page path and title
-   - the quoted text, the paragraph around it and the heading above it
-   - the template that rendered the quote, from the `data-astro-source-file` attribute that `astro dev` adds
-   - for a comment without a quote, the section in view
+   - the page path, its full URL, and the title
+   - the route pattern and its params, the Astro route file that renders the page, and the content file when the page comes from a content collection
+   - the page's headings in order, and, for a comment without a quote, the section in view and its source
+   - the quoted text, the paragraph around it, the heading above it and the template that rendered the quote, from the `data-astro-source-file` attribute that `astro dev` adds
    - the screenshot you picked, without the dev toolbar. A yellow outline marks the quote. A whole page goes as up to four slices, each one window high, and a longer page is cut after the fourth.
 6. The panel closes. The agent edits the source, the plugin commits those files in one `[agentic-edit]` commit that summarises the agent's reply, and the dev server reloads the page. The panel opens again only when the agent needs you, and only in the browser tab that sent the comment: for a permission request, for an error, or for a reply to a comment that edited no file, such as the answer to a question. The reply to a comment that edited files waits in the panel, with the files it edited. A reply that asks you to choose between options waits as **awaiting response**, and the next comment you send answers it.
 
@@ -71,7 +71,7 @@ Run `astro dev` and click the speech bubble in the dev toolbar.
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `instructions` | none | Text added to the end of the agent's system prompt. Say where your pages, posts and templates live, and give any rules for edits. |
+| `instructions` | none | Text added to the end of the agent's system prompt. Give any rules for edits. The integration resolves the page's Astro file and content entry itself; use this to name conventions, such as where data or images live. |
 | `screenshot` | `'none'` | The screenshot the panel attaches until you pick another: `'none'`, `'viewport'` for the visible area, or `'page'` for the whole page. |
 | `agent` | `'claude'` | The agent the panel starts with: `'claude'` or `'opencode'`. The panel can switch at any time. |
 
@@ -82,12 +82,12 @@ Run `astro dev` and click the speech bubble in the dev toolbar.
 - **Anyone who can open the dev site can send comments.** Comments reach the dev server over its WebSocket, and the agent acts on them without asking. Don't run `astro dev --host` on a network you don't trust.
 - **Two sessions can edit one file.** If the same agent also works on the project in a terminal, the two sessions' edits can collide. The panel lists any file that changes while a comment runs as an edit of that comment, whoever changed it.
 - **Each comment commits its edits.** When a comment changes files, the plugin commits those files in one `[agentic-edit]` commit whose subject is a one-line summary of the agent's reply, with the page and quote below it. It does not push. A comment that only answers a question, a failed comment and a cancelled one commit nothing; a project that is not a git repository gets no commits. Git hooks and signing run as your configuration says, and a change from another session while the comment runs is committed with it.
-- **Screenshots go to the model provider.** Like the comment text, a screenshot is sent to the selected agent and stays in the session's history, including the agent's transcript on disk. Every later comment in the session carries it as context.
+- **Screenshots go to the model provider.** Like the comment text and the page's source paths, a screenshot is sent to the selected agent and stays in the session's history, including the agent's transcript on disk. Every later comment in the session carries it as context.
 - **A screenshot is drawn from the page's HTML, not copied from the screen.** Cross-origin iframes, such as video embeds, come out blank, and images from other sites can be missing.
 
 ## How it is built
 
-[`src/index.js`](src/index.js) registers the toolbar app with [Astro's dev toolbar API](https://docs.astro.build/en/reference/dev-toolbar-app-reference/). [`src/app.ts`](src/app.ts) is the panel in the browser, and takes screenshots with [modern-screenshot](https://github.com/qq15725/modern-screenshot). [`src/markdown.js`](src/markdown.js) turns a reply's Markdown into the panel's HTML. [`src/agent.js`](src/agent.js) starts [claude-agent-acp](https://github.com/agentclientprotocol/claude-agent-acp) or `opencode acp`, keeps the session and the comment queue on the dev server, commits each comment's edits, and exposes each agent's model and reasoning options to the panel.
+[`src/index.js`](src/index.js) registers the toolbar app with [Astro's dev toolbar API](https://docs.astro.build/en/reference/dev-toolbar-app-reference/). [`src/app.ts`](src/app.ts) is the panel in the browser, and takes screenshots with [modern-screenshot](https://github.com/qq15725/modern-screenshot). [`src/markdown.js`](src/markdown.js) turns a reply's Markdown into the panel's HTML. [`src/source.js`](src/source.js) resolves a page URL to its route, page file and content entry, so the agent starts from the source instead of searching the project. [`src/agent.js`](src/agent.js) starts [claude-agent-acp](https://github.com/agentclientprotocol/claude-agent-acp) or `opencode acp`, keeps the session and the comment queue on the dev server, commits each comment's edits, and exposes each agent's model and reasoning options to the panel.
 
 ## License
 

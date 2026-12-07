@@ -52,6 +52,44 @@ const escape = (text: string) =>
   text.replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch] ?? ch);
 const squash = (text: string | null | undefined) => (text ?? '').replace(/\s+/g, ' ').trim();
 
+type Source = { file: string; location: string };
+/** The dev source annotation of each element, captured before Astro's audit app removes it from the DOM. */
+const sources = new WeakMap<Element, Source>();
+
+/** Remembers the source annotation that `astro dev` adds to an element. */
+function rememberSource(element: Element) {
+  const file = element.getAttribute('data-astro-source-file');
+  if (!file) return;
+  const location = element.getAttribute('data-astro-source-loc') ?? '';
+  const current = sources.get(element);
+  if (current?.file === file && current.location === location) return;
+  sources.set(element, { file, location });
+}
+
+/** Remembers the source annotations under `root`. */
+function rememberSources(root: ParentNode) {
+  if (root instanceof Element) rememberSource(root);
+  for (const element of root.querySelectorAll('[data-astro-source-file]')) rememberSource(element);
+}
+
+rememberSources(document);
+// The toolbar app loads before Astro's audit app runs; its listeners go first so a client-side navigation is captured
+// before the audit app removes the new page's annotations.
+for (const event of ['astro:after-swap', 'astro:page-load']) document.addEventListener(event, () => rememberSources(document));
+if (document.documentElement) {
+  new MutationObserver(records => {
+    for (const record of records) {
+      if (record.target instanceof Element) rememberSource(record.target);
+      for (const node of record.addedNodes) if (node instanceof Element) rememberSources(node);
+    }
+  }).observe(document.documentElement, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ['data-astro-source-file', 'data-astro-source-loc'],
+  });
+}
+
 function elementOf(node: Node): Element | null {
   return node instanceof Element ? node : node.parentElement;
 }
@@ -66,20 +104,43 @@ function headingBefore(node: Node): string {
 }
 
 /** The last heading above the upper part of the viewport, else the first one below it. */
-function sectionInView(): string {
+function sectionInView(): { text: string; element: Element | null } {
   const headings = [...document.querySelectorAll('h1, h2, h3, h4')];
   const above = headings.filter(h => h.getBoundingClientRect().top < window.innerHeight * 0.3);
-  return squash((above.at(-1) ?? headings[0])?.textContent);
+  const element = above.at(-1) ?? headings[0] ?? null;
+  return { text: squash(element?.textContent), element };
+}
+
+/** The page's headings in document order, without the navigation, asides and footers around the content. */
+function pageOutline(): { level: number; text: string }[] {
+  const outline: { level: number; text: string }[] = [];
+  const title = squash(document.title);
+  for (const heading of document.querySelectorAll<HTMLElement>('h1, h2, h3, h4')) {
+    if (heading.closest('nav, aside, header, footer, [hidden], [aria-hidden="true"]')) continue;
+    if (!heading.getClientRects().length) continue;
+    const text = squash(heading.textContent).slice(0, 160);
+    if (!text) continue;
+    const level = Number(heading.tagName.slice(1));
+    if (level === 1 && title.includes(text)) continue;
+    outline.push({ level, text });
+    if (outline.length === 40) break;
+  }
+  return outline;
 }
 
 /** The template that rendered `element`, from the attributes `astro dev` adds. */
 function sourceOf(element: Element | null): string {
-  const annotated = element?.closest('[data-astro-source-file]');
-  if (!annotated) return '';
-  const root = (window as unknown as { __astro_dev_toolbar__?: { root: string } }).__astro_dev_toolbar__?.root ?? '';
-  const file = annotated.getAttribute('data-astro-source-file') ?? '';
-  const loc = annotated.getAttribute('data-astro-source-loc');
-  return `${root && file.startsWith(root) ? file.slice(root.length).replace(/^\//, '') : file}${loc ? `:${loc}` : ''}`;
+  const root = ((window as unknown as { __astro_dev_toolbar__?: { root?: string } }).__astro_dev_toolbar__?.root ?? '').replace(/\\/g, '/');
+  const project = root ? (root.endsWith('/') ? root : `${root}/`) : '';
+  for (let node = element; node; node = node.parentElement) {
+    rememberSource(node);
+    const source = sources.get(node);
+    if (!source) continue;
+    const file = source.file.replace(/\\/g, '/');
+    const path = project && file.startsWith(project) ? file.slice(project.length) : file;
+    return `${path}${source.location ? `:${source.location}` : ''}`;
+  }
+  return '';
 }
 
 function quoteOf(range: Range): Quote | null {
@@ -420,7 +481,7 @@ export default defineToolbarApp({
     const renderQuote = () => {
       quoteBox.hidden = !quote;
       quoteBox.querySelector('p')!.textContent = quote?.text ?? '';
-      const section = quote?.heading ?? sectionInView();
+      const section = quote?.heading ?? sectionInView().text;
       scope.textContent = quote ? (section ? `In “${section}”` : '') : `Whole page${section ? ` · section in view: “${section}”` : ''}`;
     };
 
@@ -537,6 +598,11 @@ export default defineToolbarApp({
       if (!comment || capturing) return;
       // Selecting text during the capture must not change the comment being sent.
       const sentQuote = quote;
+      // A whole-page screenshot scrolls the page, so the context is read before the capture.
+      const section = sectionInView();
+      const sectionSource = sourceOf(section.element);
+      const headings = pageOutline();
+      const url = location.href;
       const mode = screenshotMode.value;
       let screenshots: Screenshot[] = [];
       if (mode === 'viewport' || mode === 'page') {
@@ -557,7 +623,14 @@ export default defineToolbarApp({
       server.send('agentic-editor:add', {
         comment,
         quote: sentQuote,
-        page: { path: location.pathname, title: document.title, section: sectionInView() },
+        page: {
+          path: location.pathname,
+          title: document.title,
+          section: section.text,
+          sectionSource,
+          url,
+          headings,
+        },
         screenshots,
         config: configChoices(state.agent),
       });

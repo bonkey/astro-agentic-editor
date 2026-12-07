@@ -2,8 +2,8 @@ import type { AstroIntegration } from 'astro';
 
 export interface AgenticEditorOptions {
   /**
-   * Text added to the end of the agent's system prompt, such as where the site's pages and posts live
-   * or rules for edits.
+   * Text added to the end of the agent's system prompt: rules for edits, or conventions the page resolver
+   * cannot know, such as where data or images live.
    */
   instructions?: string;
   /**

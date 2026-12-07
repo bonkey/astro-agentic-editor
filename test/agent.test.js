@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -8,11 +8,11 @@ import { RequestError } from '@agentclientprotocol/sdk';
 import { CommentAgent } from '../src/agent.js';
 
 /** An agent whose session is a stub that records each `session/prompt` and answers it at once. */
-function stubbedAgent() {
+function stubbedAgent(root = '/site') {
   /** @type {any[]} */
   const prompts = [];
   const agent = new CommentAgent({
-    root: '/site',
+    root,
     adapter: '/adapter.js',
     logger: /** @type {any} */ ({ info() {}, warn() {} }),
     onChange() {},
@@ -76,6 +76,45 @@ test('a comment about the whole page names the section in view', async () => {
   agent.add({ comment: 'Add a summary.', page, quote: null });
   await settle(agent);
   assert.equal(prompts[0][0].text, 'Page: /posts/hello/ (title: "Hello")\nSection in view: "Intro"\n\nComment:\n"""\nAdd a summary.\n"""');
+});
+
+test('a comment names the page context, source files and outline', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'astro-agentic-prompt-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, 'src/pages/posts'), { recursive: true });
+  mkdirSync(join(root, 'src/content/posts'), { recursive: true });
+  writeFileSync(join(root, 'src/pages/posts/[slug].astro'), '');
+  writeFileSync(join(root, 'src/content/posts/hello.md'), '---\ntitle: Hello\n---\n');
+  const { agent, prompts } = stubbedAgent(root);
+  agent.add({
+    comment: 'Shorter, please.',
+    page: {
+      path: '/posts/hello/',
+      title: 'Hello · Site',
+      section: 'Intro',
+      url: 'http://localhost:4321/posts/hello/',
+      headings: [{ level: 2, text: 'Intro' }],
+      sectionSource: 'src/layouts/Post.astro:93',
+    },
+    quote: null,
+  });
+  await settle(agent);
+  assert.equal(prompts[0][0].text, [
+    'Page: /posts/hello/ (title: "Hello · Site")',
+    'URL: http://localhost:4321/posts/hello/',
+    'Route: /posts/[slug]/ (slug: "hello")',
+    'Route file: src/pages/posts/[slug].astro',
+    'Content file: src/content/posts/hello.md',
+    'Headings:',
+    '- h2 "Intro"',
+    'Section in view: "Intro"',
+    'Section source: src/layouts/Post.astro:93',
+    '',
+    'Comment:',
+    '"""',
+    'Shorter, please.',
+    '"""',
+  ].join('\n'));
 });
 
 test('a cancelled queued comment is never sent, and its screenshots are freed', async () => {
